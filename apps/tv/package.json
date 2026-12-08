@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && es-check es2019 'dist/assets/*.js'",
+    "build": "tsc -b && vite build && es-check es2019 \"dist/assets/*.js\"",
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "package:webos": "node scripts/package-webos.mjs",
