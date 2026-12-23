@@ -1,37 +1,28 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
-import '../../../core/router/app_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/theme_controller.dart';
-import '../../../core/xtream/xtream_models.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../browse/providers/recents_provider.dart';
-import '../../browse/widgets/channel_tile.dart';
+import '../../library/providers/library_provider.dart';
+import '../play_queue.dart';
+import '../playback_policy.dart';
+import '../widgets/player_controls.dart';
+import '../widgets/player_sheets.dart';
 
-/// How long the player may sit in "buffering" before we treat it as a stall
-/// and reopen the stream ourselves.
-const _stallTimeout = Duration(seconds: 12);
-
-/// Backoff policy for automatic reconnects. [attempt] is 0 for the first
-/// retry after a failure, 1 for the second, and so on. Returning null gives
-/// up and shows the error overlay with a manual "Tekrar dene" button.
-Duration? reconnectDelay(int attempt) {
-  // Same budget as the web player: 1, 2, 4, 8, 10 s, then give up.
-  const delays = [1, 2, 4, 8, 10];
-  return attempt < delays.length ? Duration(seconds: delays[attempt]) : null;
-}
+const _seekStep = Duration(seconds: 10);
 
 class PlayerScreen extends ConsumerStatefulWidget {
-  const PlayerScreen({super.key, required this.args});
+  const PlayerScreen({super.key, required this.queue});
 
-  final PlayerRouteArgs args;
+  final PlayQueue queue;
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -41,8 +32,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     with WidgetsBindingObserver {
   late final Player _player;
   late final VideoController _controller;
-  late ChannelStream _current;
-  late List<ChannelStream> _playlist;
+  late final ResumeNotifier _resume;
+  late int _index;
+  late PlayItem _item;
 
   bool _showControls = true;
   bool _isFullscreen = false;
@@ -50,19 +42,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   bool _reconnecting = false;
   int _attempt = 0;
   String? _error;
-  Timer? _hideTimer;
-  Timer? _stallTimer;
-  Timer? _retryTimer;
-  final _subs = <StreamSubscription<Object>>[];
 
-  bool get _isLive => _current.streamType == 'live';
+  /// Paused by the viewer, not by the app going to the background.
+  bool _userPaused = false;
+  bool _inBackground = false;
+
+  /// Between asking the player to open a stream and its answer.
+  bool _opening = false;
+  int _openCount = 0;
+
+  /// When the current stream started moving; null while it is opening.
+  DateTime? _startedAt;
+
+  /// mpv gave up on opening the current stream.
+  bool _openFailed = false;
+
+  /// Position at the last check, for how many checks it has not moved, and for
+  /// how many of those in a row the player wasn't even waiting for data.
+  Duration _clock = Duration.zero;
+  int _stuckChecks = 0;
+  int _deadChecks = 0;
+
+  /// Films and episodes: where to continue when the stream is (re)opened.
+  Duration _position = Duration.zero;
+
+  /// Where the stream last broke. Only getting past it earns new retries, or
+  /// a file that is damaged halfway would be reopened for ever.
+  Duration _failedAt = Duration.zero;
+
+  Offset _doubleTapAt = Offset.zero;
+
+  /// Side of the last double tap (-1 or 1) while its hint is showing.
+  int? _seekHint;
+
+  Timer? _hideTimer;
+  Timer? _watchTimer;
+  Timer? _retryTimer;
+  Timer? _saveTimer;
+  Timer? _seekHintTimer;
+  final _subs = <StreamSubscription<Object>>[];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _current = widget.args.stream;
-    _playlist = widget.args.playlist;
+    _resume = ref.read(resumeProvider.notifier);
+    _index = widget.queue.index;
+    _item = widget.queue.itemAt(_index);
     _player = Player();
     _controller = VideoController(_player);
     _tuneNetworking();
@@ -70,17 +96,42 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _player.stream.playing.listen((_) {
         if (mounted) setState(() {});
       }),
-      _player.stream.buffering.listen(_onBuffering),
-      _player.stream.completed.listen((done) {
-        // A live stream never "ends": completion means the server dropped us
-        // and keep-open would otherwise freeze on the last frame.
-        if (done && _isLive) _recover();
+      _player.stream.buffering.listen((buffering) {
+        if (mounted) setState(() => _buffering = buffering);
       }),
-      _player.stream.error.listen(_onError),
+      _player.stream.position.listen(_onPosition),
+      _player.stream.completed.listen((done) {
+        if (done) _onCompleted();
+      }),
+      _player.stream.error.listen((message) {
+        if (_startedAt == null && isOpenFailure(message)) _openFailed = true;
+      }),
     ]);
+    _watchTimer = Timer.periodic(const Duration(seconds: 1), (_) => _watch());
+    _saveTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_player.state.playing) _savePosition();
+    });
     _openCurrent();
     _armHideTimer();
-    _syncWakeLock();
+    if (ref.read(wakeLockEnabledProvider)) _setWakeLock(true);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _hideTimer?.cancel();
+    _watchTimer?.cancel();
+    _retryTimer?.cancel();
+    _saveTimer?.cancel();
+    _seekHintTimer?.cancel();
+    for (final sub in _subs) {
+      sub.cancel();
+    }
+    _savePosition();
+    _restoreSystemUi();
+    _player.dispose();
+    _setWakeLock(false);
+    super.dispose();
   }
 
   /// media_kit ships `network-timeout=5`; slow IPTV panels routinely exceed
@@ -98,39 +149,95 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     native.setProperty('demuxer-readahead-secs', '20');
   }
 
-  void _onBuffering(bool buffering) {
-    if (!mounted) return;
-    _stallTimer?.cancel();
-    if (buffering) {
-      _stallTimer = Timer(_stallTimeout, _recover);
-    } else if (_player.state.playing) {
-      // Healthy again: forget earlier failures.
-      _attempt = 0;
-      _reconnecting = false;
-      _error = null;
+  // ---- Player events ----
+
+  /// The player is supposed to be moving forward right now.
+  bool get _shouldRun =>
+      mounted &&
+      !_opening &&
+      !_userPaused &&
+      !_inBackground &&
+      _error == null &&
+      _retryTimer?.isActive != true &&
+      !_player.state.completed;
+
+  /// Runs every second. "Playing" and "not buffering" are also reported for a
+  /// stream that failed to open, so only a moving clock counts as playing.
+  void _watch() {
+    final position = _player.state.position;
+    if (!_shouldRun || position != _clock) {
+      _clock = position;
+      _stuckChecks = _deadChecks = 0;
+      return;
     }
-    setState(() => _buffering = buffering);
+    _stuckChecks++;
+    // Standing still without waiting for data means the stream is gone. Don't
+    // ask mpv itself: getProperty() blocks the whole app when mpv is busy.
+    final waiting = _player.state.buffering && !_openFailed;
+    _deadChecks = waiting ? 0 : _deadChecks + 1;
+    final limit = stallTimeout(live: _item.isLive, opening: _startedAt == null);
+    // Resuming a film stands still for a second or two while mpv looks for the
+    // nearest key frame, so be patient unless it said that it gave up.
+    final deadLimit = _openFailed ? 2 : 6;
+    if (_deadChecks >= deadLimit || _stuckChecks >= limit.inSeconds) {
+      _recover();
+    }
   }
 
-  void _onError(String message) {
-    if (!mounted || message.isEmpty) return;
-    // Decoder hiccups on a live TS stream are logged as errors while the
-    // picture keeps going; only act when playback has actually stopped.
-    final s = _player.state;
-    if (s.playing && !s.buffering) return;
-    _recover(message);
+  void _onPosition(Duration position) {
+    // Zero is also reported while a stream is opening.
+    if (!mounted || _opening || position == Duration.zero) return;
+    // The old stream playing out what it had buffered.
+    if (_retryTimer?.isActive == true) return;
+    final startedAt = _startedAt ??= DateTime.now();
+    if (_reconnecting || _error != null) {
+      setState(() {
+        _reconnecting = false;
+        _error = null;
+      });
+    }
+    if (_item.isLive) {
+      // A stream that keeps dropping after a second or two gets no new retries.
+      if (DateTime.now().difference(startedAt) > _seekStep) _attempt = 0;
+      return;
+    }
+    _position = position;
+    if (_attempt > 0 && position - _failedAt > _seekStep) _attempt = 0;
   }
 
-  /// Schedules an automatic reopen, or surfaces the error once the backoff
-  /// policy gives up.
-  void _recover([String? reason]) {
+  void _onCompleted() {
+    // A live stream never "ends": the server dropped us, and keep-open would
+    // freeze on the last frame.
+    if (_item.isLive || !isFinished(_position, _player.state.duration)) {
+      _recover();
+      return;
+    }
+    _resume.remove(_item.key);
+    // Else leaving the screen would save the last second again.
+    _position = Duration.zero;
+    final next = widget.queue.step(_index, 1);
+    if (next != null) {
+      _switchTo(next);
+    } else if (mounted) {
+      _userPaused = true;
+      setState(() => _showControls = true);
+    }
+  }
+
+  /// Schedules an automatic reopen, or shows the error once the retry policy
+  /// gives up. mpv's own messages contain the stream URL, password included,
+  /// so they stay off the screen.
+  void _recover() {
     if (!mounted || _retryTimer?.isActive == true) return;
-    _stallTimer?.cancel();
-    final delay = reconnectDelay(_attempt);
+    _stuckChecks = _deadChecks = 0;
+    _failedAt = _position;
+    final delay = reconnectDelay(_attempt, live: _item.isLive);
     if (delay == null) {
       setState(() {
         _reconnecting = false;
-        _error = reason ?? 'Yayın akışı durdu. Bağlantını kontrol et.';
+        _error = _item.isLive
+            ? 'Yayın açılamadı. Kanal kapalı olabilir ya da bağlantın kesildi.'
+            : 'Video açılamadı. Dosya sunucuda olmayabilir ya da bağlantın kesildi.';
         _showControls = true;
       });
       return;
@@ -142,45 +249,86 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
   }
 
-  /// User-initiated open (new channel / "Tekrar dene"): fresh retry budget.
-  Future<void> _openCurrent() {
+  // ---- Opening ----
+
+  /// Something new to play: picks up the saved position.
+  void _openCurrent() {
+    final item = _item;
+    _position = ref.read(resumeProvider)[item.key]?.position ?? Duration.zero;
+    if (item.channel case final channel?) {
+      // Deferred: providers can't be modified while initState is building.
+      Future.microtask(
+        () => ref.read(recentsProvider.notifier).add(channel.id),
+      );
+    }
+    _retry();
+  }
+
+  /// Opened by the viewer, so with a fresh retry budget.
+  void _retry() {
     _attempt = 0;
+    _failedAt = _position;
     _reconnecting = false;
-    final id = _current.id;
-    // Deferred: providers can't be modified while initState is building.
-    Future.microtask(() => ref.read(recentsProvider.notifier).add(id));
-    return _open();
+    _userPaused = false;
+    _open();
   }
 
   Future<void> _open() async {
     _retryTimer?.cancel();
-    _stallTimer?.cancel();
+    _opening = true;
+    // Changing channel quickly overlaps two of these; the last one decides.
+    final ticket = ++_openCount;
+    _startedAt = null;
+    _openFailed = false;
+    _stuckChecks = _deadChecks = 0;
     setState(() {
       _error = null;
       _buffering = true;
     });
-    final ua = ref.read(authProvider).credentials?.userAgent?.trim();
+    final userAgent = ref.read(authProvider).credentials?.userAgent?.trim();
     try {
       await _player.open(
         Media(
-          _current.streamUrl,
-          httpHeaders: (ua?.isNotEmpty ?? false) ? {'User-Agent': ua!} : null,
+          _item.url,
+          httpHeaders: userAgent == null || userAgent.isEmpty
+              ? null
+              : {'User-Agent': userAgent},
+          start: _position > Duration.zero ? _position : null,
         ),
       );
-    } catch (e) {
-      _recover('Oynatma başlatılamadı: $e');
+      if (ticket == _openCount) _opening = false;
+    } catch (_) {
+      if (ticket != _openCount) return;
+      _opening = false;
+      _recover();
     }
+  }
+
+  void _savePosition() {
+    final duration = _player.state.duration;
+    if (_item.isLive || duration == Duration.zero) return;
+    final item = _item;
+    final position = _position;
+    // Deferred: also called from dispose(), where providers can't change.
+    Future.microtask(
+      () => _resume.save(item.key, position, duration, seriesId: item.seriesId),
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.paused:
+        _inBackground = true;
+        _retryTimer?.cancel();
+        _savePosition();
         _player.pause();
       case AppLifecycleState.resumed:
+        _inBackground = false;
+        if (_userPaused || _error != null) return;
         // Android drops the video surface in background; reopening a live
         // stream also jumps back to the live edge instead of stale buffer.
-        if (_isLive) {
+        if (_item.isLive) {
           _open();
         } else {
           _player.play();
@@ -189,9 +337,89 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  // ---- Commands ----
+
+  void _switchTo(int index) {
+    if (index == _index || !mounted) return;
+    HapticFeedback.selectionClick();
+    _savePosition();
+    setState(() {
+      _index = index;
+      _item = widget.queue.itemAt(index);
+      // Flash the overlay so the new name is visible.
+      _showControls = true;
+    });
+    _openCurrent();
+    _armHideTimer();
+  }
+
+  VoidCallback? _stepper(int delta) {
+    final target = widget.queue.step(_index, delta);
+    return target == null ? null : () => _switchTo(target);
+  }
+
+  void _togglePlay() {
+    if (_player.state.completed && !_item.isLive) {
+      // At the end: play again from the start.
+      _position = Duration.zero;
+      _retry();
+    } else {
+      _userPaused = _player.state.playing;
+      if (_userPaused) _savePosition();
+      _player.playOrPause();
+    }
+    _armHideTimer();
+  }
+
+  void _seekTo(Duration target) {
+    final duration = _player.state.duration;
+    if (duration == Duration.zero) return;
+    final position = target < Duration.zero
+        ? Duration.zero
+        : target > duration
+        ? duration
+        : target;
+    _position = position;
+    _player.seek(position);
+    _armHideTimer();
+  }
+
+  void _seekBy(Duration delta) => _seekTo(_player.state.position + delta);
+
+  void _onDoubleTap() {
+    final width = MediaQuery.sizeOf(context).width;
+    final side = _doubleTapAt.dx < width / 3
+        ? -1
+        : _doubleTapAt.dx > width * 2 / 3
+        ? 1
+        : 0;
+    if (_item.isLive || side == 0) {
+      _toggleFullscreen();
+      return;
+    }
+    HapticFeedback.selectionClick();
+    _seekBy(_seekStep * side);
+    _seekHintTimer?.cancel();
+    setState(() => _seekHint = side);
+    _seekHintTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _seekHint = null);
+    });
+  }
+
+  Future<void> _openSheet<T>(
+    WidgetBuilder builder, [
+    void Function(T value)? onPicked,
+  ]) async {
+    _hideTimer?.cancel();
+    final picked = await showPlayerSheet<T>(context, builder);
+    if (!mounted) return;
+    if (picked != null) onPicked?.call(picked);
+    _armHideTimer();
+  }
+
   void _armHideTimer() {
     _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 3), () {
+    _hideTimer = Timer(const Duration(seconds: 4), () {
       if (mounted && _player.state.playing) {
         setState(() => _showControls = false);
       }
@@ -203,52 +431,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_showControls) _armHideTimer();
   }
 
-  Future<void> _togglePlay() async {
-    await _player.playOrPause();
-    _armHideTimer();
-  }
-
-  int get _index {
-    final i = _playlist.indexWhere((s) => s.id == _current.id);
-    return i < 0 ? 0 : i;
-  }
-
-  Future<void> _switchTo(ChannelStream stream) async {
-    if (stream.id == _current.id) return;
-    HapticFeedback.selectionClick();
-    // Flash the overlay so the new channel name is visible.
-    setState(() {
-      _current = stream;
-      _showControls = true;
-    });
-    await _openCurrent();
-    _armHideTimer();
-  }
-
-  Future<void> _step(int delta) async {
-    if (_playlist.length < 2) return;
-    final i = (_index + delta + _playlist.length) % _playlist.length;
-    await _switchTo(_playlist[i]);
-  }
-
-  Future<void> _showChannels() async {
-    _hideTimer?.cancel();
-    final picked = await showModalBottomSheet<ChannelStream>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      useSafeArea: true,
-      builder: (context) =>
-          _ChannelSheet(playlist: _playlist, currentId: _current.id),
-    );
-    if (!mounted) return;
-    if (picked != null) await _switchTo(picked);
-    _armHideTimer();
-  }
+  // ---- System UI ----
 
   Future<void> _toggleFullscreen() async {
     final next = !_isFullscreen;
     setState(() => _isFullscreen = next);
+    _armHideTimer();
     if (next) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       await SystemChrome.setPreferredOrientations(const [
@@ -258,7 +446,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } else {
       await _restoreSystemUi();
     }
-    _armHideTimer();
   }
 
   Future<void> _restoreSystemUi() async {
@@ -270,35 +457,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     ]);
   }
 
-  Future<void> _syncWakeLock() async {
-    final enabled = ref.read(wakeLockEnabledProvider);
+  Future<void> _setWakeLock(bool on) async {
     try {
-      if (enabled) {
-        await WakelockPlus.enable();
-      } else {
-        await WakelockPlus.disable();
-      }
-    } catch (_) {}
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _hideTimer?.cancel();
-    _stallTimer?.cancel();
-    _retryTimer?.cancel();
-    for (final sub in _subs) {
-      sub.cancel();
+      await WakelockPlus.toggle(enable: on);
+    } catch (_) {
+      // Not worth interrupting playback for.
     }
-    _restoreSystemUi();
-    _player.dispose();
-    WakelockPlus.disable();
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
+    final queue = widget.queue;
+    final hasQueue = queue.length > 1;
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
@@ -307,94 +477,90 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _toggleControls,
-          onDoubleTap: _toggleFullscreen,
-          // Swipe up → next channel, swipe down → previous (TV remote feel).
-          onVerticalDragEnd: (d) {
-            final v = d.primaryVelocity ?? 0;
-            if (v.abs() < 400) return;
-            _step(v < 0 ? 1 : -1);
-          },
+          onDoubleTapDown: (details) => _doubleTapAt = details.globalPosition,
+          onDoubleTap: _onDoubleTap,
+          // Swipe up → next channel, down → previous (TV remote feel).
+          onVerticalDragEnd: _item.isLive
+              ? (details) {
+                  final velocity = details.primaryVelocity ?? 0;
+                  if (velocity.abs() < 400) return;
+                  _stepper(velocity < 0 ? 1 : -1)?.call();
+                }
+              : null,
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Center(
-                child: Video(
-                  controller: _controller,
-                  controls: NoVideoControls,
-                  fit: BoxFit.contain,
-                ),
+              Video(
+                controller: _controller,
+                controls: NoVideoControls,
+                fit: BoxFit.contain,
               ),
-              if (_error == null && (_buffering || _reconnecting))
-                Center(
-                  child: _StatusChip(
-                    label: _reconnecting ? 'Yeniden bağlanıyor…' : null,
-                  ),
-                ),
-              if (_error != null)
-                Container(
-                  color: colors.overlay,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.wifi_off_rounded,
-                          color: colors.danger, size: 40),
-                      const SizedBox(height: 12),
-                      Text(
-                        _error!,
-                        textAlign: TextAlign.center,
-                        maxLines: 4,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: colors.textPrimary),
-                      ),
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.center,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: _openCurrent,
-                            icon: const Icon(Icons.refresh_rounded),
-                            label: const Text('Tekrar dene'),
-                          ),
-                          if (_playlist.length > 1)
-                            OutlinedButton.icon(
-                              onPressed: () => _step(1),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.white,
-                                minimumSize: const Size(0, 40),
-                              ),
-                              icon: const Icon(Icons.skip_next_rounded),
-                              label: const Text('Sonraki kanal'),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
               AnimatedOpacity(
                 opacity: _showControls ? 1 : 0,
                 duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOut,
                 child: IgnorePointer(
                   ignoring: !_showControls,
-                  child: _ControlsOverlay(
-                    title: _current.name,
-                    position: '${_index + 1} / ${_playlist.length}',
-                    isLive: _isLive,
-                    isPlaying: _player.state.playing,
+                  child: PlayerControls(
+                    title: _item.title,
+                    subtitle: _item.subtitle,
+                    channel: _item.channel,
+                    player: _player,
                     isFullscreen: _isFullscreen,
+                    queueLabel: _item.isLive ? 'Kanallar' : 'Bölümler',
+                    queuePosition: hasQueue
+                        ? '${_index + 1} / ${queue.length}'
+                        : null,
                     onBack: () => Navigator.of(context).maybePop(),
                     onPlayPause: _togglePlay,
-                    onNext: () => _step(1),
-                    onPrev: () => _step(-1),
+                    onPrevious: _stepper(-1),
+                    onNext: _stepper(1),
+                    onSeek: _seekTo,
+                    onSeekBy: _seekBy,
+                    onScrubbing: (active) =>
+                        active ? _hideTimer?.cancel() : _armHideTimer(),
                     onFullscreen: _toggleFullscreen,
-                    onChannels: _showChannels,
+                    onTracks: () => _openSheet<void>(
+                      (_) => TracksSheet(player: _player, live: _item.isLive),
+                    ),
+                    onGuide: () => _openSheet<void>(
+                      (_) => GuideSheet(channel: _item.channel!),
+                    ),
+                    onQueue: hasQueue
+                        ? () => _openSheet<int>(
+                            (_) => QueueSheet(queue: queue, current: _index),
+                            _switchTo,
+                          )
+                        : null,
                   ),
                 ),
               ),
+              if (_error case final error?)
+                _ErrorPanel(
+                  message: error,
+                  onRetry: _retry,
+                  nextLabel: _item.isLive ? 'Sonraki kanal' : 'Sonraki bölüm',
+                  onNext: _stepper(1),
+                )
+              else if (_seekHint case final side?)
+                // Beside the buttons, on the side that was tapped.
+                IgnorePointer(
+                  child: Align(
+                    alignment: Alignment(side * 0.85, -0.25),
+                    child: _StatusChip(label: side < 0 ? '−10 sn' : '+10 sn'),
+                  ),
+                )
+              else if (_reconnecting || (_buffering && !_userPaused))
+                IgnorePointer(
+                  child: Align(
+                    // Above the buttons while they are showing.
+                    alignment: Alignment(0, _showControls ? -0.4 : 0),
+                    child: _StatusChip(
+                      busy: true,
+                      label: _reconnecting ? 'Yeniden bağlanıyor…' : null,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -404,289 +570,105 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 }
 
 class _StatusChip extends StatelessWidget {
-  const _StatusChip({this.label});
+  const _StatusChip({this.label, this.busy = false});
 
   final String? label;
+  final bool busy;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: label == null ? 12 : 16,
-        vertical: 12,
-      ),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(
-            width: 22,
-            height: 22,
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    decoration: BoxDecoration(
+      color: Colors.black.withValues(alpha: 0.7),
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 10,
+      children: [
+        if (busy)
+          const SizedBox.square(
+            dimension: 24,
             child: CircularProgressIndicator(
               strokeWidth: 2.5,
               color: Colors.white,
             ),
           ),
-          if (label != null) ...[
-            const SizedBox(width: 10),
-            Text(
-              label!,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-              ),
+        if (label case final label?)
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
             ),
-          ],
-        ],
-      ),
-    );
-  }
+          ),
+      ],
+    ),
+  );
 }
 
-class _ControlsOverlay extends StatelessWidget {
-  const _ControlsOverlay({
-    required this.title,
-    required this.position,
-    required this.isLive,
-    required this.isPlaying,
-    required this.isFullscreen,
-    required this.onBack,
-    required this.onPlayPause,
+/// Sits in the middle of the picture so the back button stays reachable.
+class _ErrorPanel extends StatelessWidget {
+  const _ErrorPanel({
+    required this.message,
+    required this.onRetry,
+    required this.nextLabel,
     required this.onNext,
-    required this.onPrev,
-    required this.onFullscreen,
-    required this.onChannels,
   });
 
-  final String title;
-  final String position;
-  final bool isLive;
-  final bool isPlaying;
-  final bool isFullscreen;
-  final VoidCallback onBack;
-  final VoidCallback onPlayPause;
-  final VoidCallback onNext;
-  final VoidCallback onPrev;
-  final VoidCallback onFullscreen;
-  final VoidCallback onChannels;
+  final String message;
+  final VoidCallback onRetry;
+  final String nextLabel;
+  final VoidCallback? onNext;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xB8000000), Color(0x00000000), Color(0xB8000000)],
-          stops: [0, 0.45, 1],
-        ),
+  Widget build(BuildContext context) => Center(
+    child: Container(
+      constraints: const BoxConstraints(maxWidth: 420),
+      margin: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 14,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 8, 8, 0),
-            child: Row(
-              children: [
-                IconButton(
-                  tooltip: 'Geri',
-                  onPressed: onBack,
-                  icon: const Icon(
-                    Icons.arrow_back_rounded,
-                    color: Colors.white,
-                  ),
-                ),
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: Text(
-                      title,
-                      key: ValueKey(title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 17,
-                      ),
-                    ),
-                  ),
-                ),
-                if (isLive)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.danger,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Text(
-                      'CANLI',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
-                  ),
-                const SizedBox(width: 8),
-                IconButton(
-                  tooltip: isFullscreen ? 'Tam ekrandan çık' : 'Tam ekran',
-                  onPressed: onFullscreen,
-                  icon: Icon(
-                    isFullscreen
-                        ? Icons.fullscreen_exit_rounded
-                        : Icons.fullscreen_rounded,
-                    color: Colors.white,
-                  ),
-                ),
-              ],
-            ),
+          Icon(
+            Icons.wifi_off_rounded,
+            color: AppColors.of(context).danger,
+            size: 36,
           ),
-          const Spacer(),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white),
+          ),
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
             children: [
-              _RoundButton(
-                icon: Icons.skip_previous_rounded,
-                tooltip: 'Önceki kanal',
-                onTap: onPrev,
+              FilledButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Tekrar dene'),
               ),
-              const SizedBox(width: 24),
-              _RoundButton(
-                icon: isPlaying
-                    ? Icons.pause_rounded
-                    : Icons.play_arrow_rounded,
-                tooltip: isPlaying ? 'Duraklat' : 'Oynat',
-                large: true,
-                accent: true,
-                onTap: onPlayPause,
-              ),
-              const SizedBox(width: 24),
-              _RoundButton(
-                icon: Icons.skip_next_rounded,
-                tooltip: 'Sonraki kanal',
-                onTap: onNext,
-              ),
+              if (onNext != null)
+                OutlinedButton.icon(
+                  onPressed: onNext,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 40),
+                  ),
+                  icon: const Icon(Icons.skip_next_rounded),
+                  label: Text(nextLabel),
+                ),
             ],
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 12, 12),
-            child: Row(
-              children: [
-                Text(
-                  position,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                const Flexible(
-                  child: Text(
-                    'Kaydır: kanal değiştir · Çift dokun: tam ekran',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white54, fontSize: 11),
-                  ),
-                ),
-                const Spacer(),
-                TextButton.icon(
-                  onPressed: onChannels,
-                  style: TextButton.styleFrom(foregroundColor: Colors.white),
-                  icon: const Icon(Icons.format_list_bulleted_rounded),
-                  label: const Text('Kanallar'),
-                ),
-              ],
-            ),
           ),
         ],
       ),
-    );
-  }
-}
-
-class _RoundButton extends StatelessWidget {
-  const _RoundButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.large = false,
-    this.accent = false,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-  final bool large;
-  final bool accent;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final size = large ? 64.0 : 44.0;
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: accent ? colors.accent : Colors.white.withValues(alpha: 0.12),
-        shape: const CircleBorder(),
-        child: InkWell(
-          customBorder: const CircleBorder(),
-          onTap: onTap,
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 150),
-              transitionBuilder: (child, a) =>
-                  ScaleTransition(scale: a, child: child),
-              child: Icon(
-                icon,
-                key: ValueKey(icon),
-                color: Colors.white,
-                size: large ? 32 : 24,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ChannelSheet extends StatelessWidget {
-  const _ChannelSheet({required this.playlist, required this.currentId});
-
-  final List<ChannelStream> playlist;
-  final int currentId;
-
-  @override
-  Widget build(BuildContext context) {
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.6,
-      maxChildSize: 0.95,
-      builder: (context, controller) => ListView.separated(
-        controller: controller,
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        itemCount: playlist.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (context, i) {
-          final stream = playlist[i];
-          return ChannelTile(
-            stream: stream,
-            selected: stream.id == currentId,
-            onTap: () => Navigator.pop(context, stream),
-          );
-        },
-      ),
-    );
-  }
+    ),
+  );
 }

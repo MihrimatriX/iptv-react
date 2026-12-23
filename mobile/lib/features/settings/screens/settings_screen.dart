@@ -1,17 +1,22 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../../core/format.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/theme_controller.dart';
+import '../../../core/widgets/pill.dart';
+import '../../../core/xtream/xtream_models.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../browse/providers/catalog_provider.dart';
+import '../../library/providers/library_provider.dart';
+
+final _versionProvider = FutureProvider<String>(
+  (ref) async => (await PackageInfo.fromPlatform()).version,
+);
 
 class SettingsScreen extends ConsumerWidget {
-  const SettingsScreen({super.key, this.embedded = false});
-
-  /// When true, omit AppBar (used as bottom-nav tab).
-  final bool embedded;
+  const SettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -20,42 +25,27 @@ class SettingsScreen extends ConsumerWidget {
     final wakeLock = ref.watch(wakeLockEnabledProvider);
     final c = AppColors.of(context);
     final isDemo = auth.isDemo;
-    final username =
-        isDemo ? 'Demo kullanıcı' : (auth.credentials?.username ?? '—');
-
-    Widget demoPill() => Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: c.accentMuted,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            'DEMO',
-            style: TextStyle(
-              color: c.accent,
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.8,
-            ),
-          ),
-        );
+    final username = isDemo
+        ? 'Demo kullanıcı'
+        : (auth.credentials?.username ?? '—');
 
     final body = ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
       children: [
-        if (embedded)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 16, top: 4),
-            child: Row(
-              children: [
-                Text('Ayarlar', style: Theme.of(context).textTheme.titleLarge),
-                if (isDemo) ...[
-                  const SizedBox(width: 10),
-                  demoPill(),
-                ],
-              ],
-            ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 0, 16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Ayarlar',
+                  style: Theme.of(context).textTheme.displayMedium,
+                ),
+              ),
+              if (isDemo) const Pill(label: 'DEMO'),
+            ],
           ),
+        ),
         _GroupedSection(
           children: [
             Padding(
@@ -81,10 +71,7 @@ class SettingsScreen extends ConsumerWidget {
                       children: [
                         Text(
                           isDemo ? 'Demo modu' : 'Oturum',
-                          style: TextStyle(
-                            color: c.textTertiary,
-                            fontSize: 12,
-                          ),
+                          style: TextStyle(color: c.textTertiary, fontSize: 12),
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -112,6 +99,7 @@ class SettingsScreen extends ConsumerWidget {
                 ],
               ),
             ),
+            if (!isDemo) const _AccountFacts(),
           ],
         ),
         const SizedBox(height: 16),
@@ -172,7 +160,7 @@ class SettingsScreen extends ConsumerWidget {
             SwitchListTile(
               secondary: const Icon(Icons.screen_lock_portrait_rounded),
               title: const Text('Ekranı açık tut'),
-              subtitle: const Text('Oynatma sırasında uyku kilidi (wake lock)'),
+              subtitle: const Text('Oynatırken ekran kapanmasın'),
               value: wakeLock,
               activeThumbColor: Colors.white,
               activeTrackColor: c.accent,
@@ -186,16 +174,20 @@ class SettingsScreen extends ConsumerWidget {
           _GroupedSection(
             children: [
               ListTile(
-                leading: const Icon(Icons.cleaning_services_rounded),
-                title: const Text('Önbelleği temizle'),
-                subtitle: const Text('Kategori ve kanal önbelleğini sil'),
+                leading: const Icon(Icons.sync_rounded),
+                title: const Text('Listeleri yenile'),
+                subtitle: const Text(
+                  'Kanal, film ve dizi listelerini sunucudan tekrar al',
+                ),
                 onTap: () async {
+                  final messenger = ScaffoldMessenger.of(context);
                   await ref.read(catalogProvider.notifier).clearCache();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Önbellek temizlendi')),
-                    );
-                  }
+                  ref.invalidate(libraryProvider);
+                  ref.invalidate(accountProvider);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Listeler yenileniyor')),
+                  );
+                  await ref.read(catalogProvider.notifier).refresh();
                 },
               ),
             ],
@@ -213,9 +205,8 @@ class SettingsScreen extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Text(
-                'AFU IPTV Player — Flutter mobil companion.\n'
-                'Yalnızca yasal ve kişisel IPTV abonelikleri için tasarlanmıştır.\n'
-                'Sürüm 1.0.0',
+                'AFU IPTV Player ${ref.watch(_versionProvider).value ?? ''}\n'
+                'Yalnızca yasal ve kişisel IPTV abonelikleri için tasarlanmıştır.',
                 style: TextStyle(
                   color: c.textSecondary,
                   height: 1.45,
@@ -241,11 +232,7 @@ class SettingsScreen extends ConsumerWidget {
                 subtitle: const Text(
                   'Demo oturumunu kapatıp Xtream bilgilerinle bağlan',
                 ),
-                onTap: () async {
-                  await ref.read(catalogProvider.notifier).clearCache();
-                  await ref.read(authProvider.notifier).logout();
-                  if (context.mounted) context.go('/login');
-                },
+                onTap: () => ref.read(authProvider.notifier).logout(),
               )
             else
               ListTile(
@@ -292,7 +279,6 @@ class SettingsScreen extends ConsumerWidget {
                   if (confirm == true) {
                     await ref.read(catalogProvider.notifier).clearCache();
                     await ref.read(authProvider.notifier).logout();
-                    if (context.mounted) context.go('/login');
                   }
                 },
               ),
@@ -301,23 +287,74 @@ class SettingsScreen extends ConsumerWidget {
       ],
     );
 
-    if (embedded) {
-      return SafeArea(bottom: false, child: body);
-    }
+    return SafeArea(bottom: false, child: body);
+  }
+}
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
-          children: [
-            const Text('Ayarlar'),
-            if (isDemo) ...[
-              const SizedBox(width: 10),
-              demoPill(),
-            ],
-          ],
+/// Subscription end, connections and server, as the panel reports them.
+class _AccountFacts extends ConsumerWidget {
+  const _AccountFacts();
+
+  static String _status(AccountInfo info) =>
+      switch (info.status.toLowerCase()) {
+        'active' => info.isTrial ? 'Deneme' : 'Aktif',
+        'expired' => 'Süresi dolmuş',
+        'banned' || 'disabled' => 'Kapatılmış',
+        _ => info.status,
+      };
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = AppColors.of(context);
+    final account = ref.watch(accountProvider);
+    final info = account.value;
+    final server = Uri.tryParse(
+      ref.watch(authProvider.select((s) => s.credentials?.apiBase)) ?? '',
+    );
+    final facts = [
+      ('Sunucu', server?.authority ?? '—'),
+      if (info != null) ...[
+        ('Durum', _status(info)),
+        (
+          'Abonelik bitişi',
+          info.expiresAt == null ? 'Süresiz' : formatDate(info.expiresAt!),
         ),
+        if (info.maxConnections != null)
+          (
+            'Bağlantı',
+            '${info.activeConnections ?? 0} / ${info.maxConnections}',
+          ),
+      ] else if (account.hasError)
+        ('Durum', 'Bilgi alınamadı'),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      child: Column(
+        children: [
+          for (final (label, value) in facts)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(color: c.textTertiary, fontSize: 13),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Text(
+                      value,
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: c.textPrimary, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
-      body: body,
     );
   }
 }
@@ -339,7 +376,10 @@ class _GroupedSection extends StatelessWidget {
           border: Border.all(color: c.border),
         ),
         clipBehavior: Clip.antiAlias,
-        child: Column(children: children),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
       ),
     );
   }

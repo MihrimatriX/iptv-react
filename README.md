@@ -28,7 +28,7 @@ The Pages build (`.github/workflows/pages.yml`) leaves the API routes out, expor
 
 ## Running it
 
-Node.js 20 or newer:
+Node.js 20.9 or newer:
 
 ```bash
 npm install
@@ -79,9 +79,10 @@ Credentials reach the server in a POST body, not in the URL, so they don't end u
 ## TV and desktop apps
 
 `apps/tv/` is a remote-first app for LG webOS 5+ and Samsung Tizen 5.5+ TVs, and
-the same build runs as a Windows/macOS/Linux app through Tauri 2. It adds movies,
-series, EPG (now/next and the schedule), search, resume and channel numbers on top
-of live TV, and talks to the panel without the Next.js server.
+the same build runs as a Windows/macOS/Linux app through Tauri 2, with mouse
+controls, keyboard shortcuts and full screen. It adds movies, series, EPG (now/next
+and the schedule), search, resume and channel numbers on top of live TV, and talks
+to the panel without the Next.js server.
 
 ```bash
 cd apps/tv
@@ -99,7 +100,7 @@ web app and enter its address as the proxy on the TV's sign-in screen.
 
 ## Mobile app
 
-`mobile/` holds a Flutter app for Android and iOS that uses the same Xtream flow. It talks to the panel directly, so it doesn't need the Next.js server.
+`mobile/` holds a Flutter app for Android and iOS with live TV, films, series, the programme guide and resume. It talks to the panel directly, so it doesn't need the Next.js server.
 
 ```bash
 cd mobile

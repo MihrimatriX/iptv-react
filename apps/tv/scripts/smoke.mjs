@@ -73,7 +73,25 @@ await press("ArrowDown");
 await press("Enter");
 await expectText("Yönetmen");
 await shot("08-movie-detail");
-await press("Escape");
+
+// The same player with a mouse, as in the desktop app: click = pause,
+// double click = full screen, and the on-screen buttons.
+await press("Enter");
+await page.locator(".controls").waitFor({ timeout: 5000 });
+await page.waitForTimeout(1500);
+await page.mouse.move(900, 500);
+await shot("08b-movie-controls");
+await page.getByRole("button", { name: "Tam ekran (F)" }).click();
+await page.waitForFunction(() => !!document.fullscreenElement, null, { timeout: 3000 });
+await page.mouse.dblclick(900, 400);
+await page.waitForFunction(() => !document.fullscreenElement, null, { timeout: 3000 });
+await page.getByRole("button", { name: "Sesi kapat (M)" }).click();
+await page.getByRole("button", { name: "Sesi aç (M)" }).waitFor({ timeout: 3000 });
+await page.keyboard.press("m");
+await page.getByRole("button", { name: "Geri (Esc)" }).last().click();
+await page.locator(".controls").waitFor({ state: "detached", timeout: 3000 });
+await page.getByRole("button", { name: "Geri (Esc)" }).click(); // detail → grid
+await page.getByText("Yönetmen").waitFor({ state: "detached", timeout: 3000 });
 
 await press("ArrowLeft", 3);
 await press("ArrowLeft");

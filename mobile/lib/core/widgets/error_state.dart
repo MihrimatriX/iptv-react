@@ -1,13 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_colors.dart';
 
 class ErrorState extends StatelessWidget {
-  const ErrorState({
-    super.key,
-    required this.message,
-    this.onRetry,
-  });
+  const ErrorState({super.key, required this.message, this.onRetry});
 
   final String message;
   final VoidCallback? onRetry;
@@ -28,8 +24,11 @@ class ErrorState extends StatelessWidget {
                 color: c.danger.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(22),
               ),
-              child: Icon(Icons.error_outline_rounded,
-                  color: c.danger, size: 34),
+              child: Icon(
+                Icons.error_outline_rounded,
+                color: c.danger,
+                size: 34,
+              ),
             ),
             const SizedBox(height: 20),
             Text(

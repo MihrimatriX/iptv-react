@@ -1,10 +1,11 @@
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../../core/xtream/xtream_models.dart';
+import '../../../core/widgets/monogram.dart';
 import '../providers/favorites_provider.dart';
 
 /// Full-width row used in category lists, search results and favorites.
@@ -24,7 +25,7 @@ class ChannelTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = AppColors.of(context);
     final isFav = ref.watch(
-      favoritesProvider.select((f) => f.contains(stream.id)),
+      favoriteChannelsProvider.select((f) => f.contains(stream.id)),
     );
 
     return Material(
@@ -43,7 +44,7 @@ class ChannelTile extends ConsumerWidget {
           ),
           child: Row(
             children: [
-              ChannelAvatar(name: stream.name, iconUrl: stream.streamIcon),
+              ChannelAvatar(name: stream.name, iconUrl: stream.icon),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -61,7 +62,11 @@ class ChannelTile extends ConsumerWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      selected ? 'Oynatılıyor' : 'Canlı yayın',
+                      selected
+                          ? 'Oynatılıyor'
+                          : stream.number == null
+                          ? 'Canlı yayın'
+                          : 'Kanal ${stream.number}',
                       style: TextStyle(
                         color: selected ? c.accent : c.textTertiary,
                         fontSize: 12,
@@ -74,7 +79,7 @@ class ChannelTile extends ConsumerWidget {
                 tooltip: isFav ? 'Favorilerden çıkar' : 'Favorilere ekle',
                 onPressed: () {
                   HapticFeedback.lightImpact();
-                  ref.read(favoritesProvider.notifier).toggle(stream.id);
+                  ref.read(favoriteChannelsProvider.notifier).toggle(stream.id);
                 },
                 icon: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 180),
@@ -111,7 +116,7 @@ class ChannelCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = AppColors.of(context);
     final isFav = ref.watch(
-      favoritesProvider.select((f) => f.contains(stream.id)),
+      favoriteChannelsProvider.select((f) => f.contains(stream.id)),
     );
 
     return SizedBox(
@@ -120,7 +125,7 @@ class ChannelCard extends ConsumerWidget {
         onTap: onTap,
         onLongPress: () {
           HapticFeedback.mediumImpact();
-          ref.read(favoritesProvider.notifier).toggle(stream.id);
+          ref.read(favoriteChannelsProvider.notifier).toggle(stream.id);
           ScaffoldMessenger.of(context)
             ..hideCurrentSnackBar()
             ..showSnackBar(
@@ -142,7 +147,7 @@ class ChannelCard extends ConsumerWidget {
               children: [
                 ChannelAvatar(
                   name: stream.name,
-                  iconUrl: stream.streamIcon,
+                  iconUrl: stream.icon,
                   size: width,
                   radius: 20,
                 ),
@@ -202,40 +207,11 @@ class ChannelAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // String.hashCode isn't stable across runs; this keeps colors consistent.
-    final hue =
-        (name.codeUnits.fold(0, (h, c) => (h * 31 + c) & 0x7fffffff) % 360)
-            .toDouble();
-    final initials = name
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .take(2)
-        .map((w) => w.characters.first.toUpperCase())
-        .join();
-
-    final monogram = Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            HSLColor.fromAHSL(1, hue, 0.6, 0.45).toColor(),
-            HSLColor.fromAHSL(1, (hue + 40) % 360, 0.65, 0.3).toColor(),
-          ],
-        ),
-      ),
-      child: Text(
-        initials,
-        style: TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.w700,
-          fontSize: size * 0.32,
-          letterSpacing: -0.5,
-        ),
+    final monogram = ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: SizedBox.square(
+        dimension: size,
+        child: Monogram(name: name, fontSize: size * 0.32),
       ),
     );
 

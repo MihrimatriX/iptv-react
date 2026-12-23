@@ -1089,8 +1089,8 @@ button {
 
 .player__badge {
   position: absolute;
-  top: 2rem;
-  left: 3rem;
+  top: 2.8rem;
+  left: 8rem;
   padding: 0.3rem 1rem;
   border-radius: 0.5rem;
   background: rgba(124, 92, 255, 0.85);
@@ -1190,6 +1190,89 @@ button {
   width: 2.4rem;
   height: 2.4rem;
   margin-right: 1.4rem;
+}
+
+/* ---------- mouse controls (desktop and browser only) ---------- */
+
+.overlay-bottom--live {
+  flex-wrap: wrap;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin-top: 1.8rem;
+}
+
+.controls__spacer {
+  flex: 1;
+}
+
+.control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 4.4rem;
+  height: 4.4rem;
+  margin-right: 0.8rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+  transition: background 120ms;
+}
+
+.control:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.control--main {
+  background: var(--accent);
+}
+
+.control--main:hover {
+  background: #5a8fff;
+}
+
+.control--back {
+  position: absolute;
+  top: 2rem;
+  left: 2.4rem;
+  z-index: 1;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+/* Above the title, which starts at 6rem. */
+.detail .control--back {
+  top: 1.2rem;
+}
+
+.slider {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  height: 2.4rem;
+  cursor: pointer;
+}
+
+.slider .progress__fill {
+  transition: none;
+}
+
+.slider:hover .progress {
+  height: 0.9rem;
+}
+
+.slider--volume {
+  flex: none;
+  width: 11rem;
+}
+
+.player__actions {
+  margin-top: 2rem;
 }
 
 .toast {

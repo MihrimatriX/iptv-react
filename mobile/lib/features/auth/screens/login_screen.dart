@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../../core/xtream/normalize_api_base.dart';
 import '../providers/auth_provider.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -19,6 +20,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _userAgentCtrl = TextEditingController();
   bool _obscure = true;
   bool _showAdvanced = false;
+  int _serverLength = 0;
 
   @override
   void dispose() {
@@ -29,7 +31,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
+  /// Pasting an M3U link into the server field fills all three fields.
+  void _onServerChanged(String text) {
+    final pasted = text.length - _serverLength > 1;
+    _serverLength = text.length;
+    // Not while typing: the password would be cut at its first letter.
+    final link = pasted ? parseM3uLink(text) : null;
+    if (link == null) return;
+    _apiBaseCtrl.text = link.server;
+    _usernameCtrl.text = link.username;
+    _passwordCtrl.text = link.password;
+  }
+
   Future<void> _submit() async {
+    if (ref.read(authProvider).isBusy) return;
     if (!_formKey.currentState!.validate()) return;
     final ok = await ref
         .read(authProvider.notifier)
@@ -111,7 +126,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Xtream Codes ile kişisel canlı TV deneyimi',
+                    'Xtream Codes hesabınla canlı TV, filmler ve diziler',
                     style: Theme.of(context).textTheme.bodyLarge
                         ?.copyWith(color: c.textSecondary),
                   ),
@@ -124,15 +139,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         TextFormField(
                           controller: _apiBaseCtrl,
                           keyboardType: TextInputType.url,
+                          textInputAction: TextInputAction.next,
                           autocorrect: false,
+                          onChanged: _onServerChanged,
                           decoration: const InputDecoration(
-                            labelText: 'API Base URL',
-                            hintText: 'http://host:port',
+                            labelText: 'Sunucu adresi',
+                            hintText: 'http://sunucu.com:8080',
+                            helperText: 'M3U bağlantısı da yapıştırabilirsin',
                             prefixIcon: Icon(Icons.link_rounded, size: 20),
                           ),
                           validator: (v) {
                             if (v == null || v.trim().isEmpty) {
-                              return 'API Base URL gerekli';
+                              return 'Sunucu adresi gerekli';
                             }
                             return null;
                           },
@@ -140,6 +158,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         const SizedBox(height: 16),
                         TextFormField(
                           controller: _usernameCtrl,
+                          textInputAction: TextInputAction.next,
                           autocorrect: false,
                           decoration: const InputDecoration(
                             labelText: 'Kullanıcı adı',
@@ -159,6 +178,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         TextFormField(
                           controller: _passwordCtrl,
                           obscureText: _obscure,
+                          textInputAction: TextInputAction.go,
+                          onFieldSubmitted: (_) => _submit(),
                           decoration: InputDecoration(
                             labelText: 'Şifre',
                             prefixIcon: const Icon(

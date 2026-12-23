@@ -1,6 +1,6 @@
 [package]
 name = "afu-iptv"
-version = "1.0.0"
+version = "1.1.0"
 description = "AFU IPTV desktop app"
 edition = "2021"
 publish = false
@@ -14,7 +14,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-tauri-plugin-http = "2"
+# unsafe-headers: lets the page drop the Origin header (see src/platform.ts).
+tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
 
 [profile.release]
 codegen-units = 1

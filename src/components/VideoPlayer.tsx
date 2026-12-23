@@ -82,7 +82,7 @@ export function VideoPlayer({ streamUrl, channelName, referer }: VideoPlayerProp
     hlsRef.current = null;
   }, []);
 
-  const loadStream = useCallback(async (isRetry = false) => {
+  const loadStream = useCallback(async function load(isRetry = false) {
     const loadId = ++loadIdRef.current;
     const isCurrent = () => loadId === loadIdRef.current;
     setIsLoading(true);
@@ -114,7 +114,7 @@ export function VideoPlayer({ streamUrl, channelName, referer }: VideoPlayerProp
       // Invalidate this load so late hls/watchdog callbacks can't double-schedule.
       const retryId = ++loadIdRef.current;
       setTimeout(() => {
-        if (retryId === loadIdRef.current) void loadStream(true);
+        if (retryId === loadIdRef.current) void load(true);
       }, delay);
     };
 
