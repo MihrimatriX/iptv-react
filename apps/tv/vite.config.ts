@@ -34,6 +34,9 @@ export default defineConfig({
       "@iptv/core": fileURLToPath(new URL("../../packages/core/src/index.ts", import.meta.url)),
     },
   },
+  // Without this Vite can pick up the web app's postcss.config.mjs two folders up,
+  // whose Tailwind plugin is not installed here.
+  css: { postcss: {} },
   server: {
     port: 5180,
     fs: { allow: ["../.."] },
