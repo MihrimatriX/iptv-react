@@ -25,11 +25,13 @@ if (platform === "browser") {
   });
 }
 
-export const isFullscreen = () => current;
+// The browser fires fullscreenchange a frame after the switch, so `current` is
+// briefly stale there and a quick second toggle would go the wrong way.
+export const isFullscreen = () => (platform === "browser" ? !!document.fullscreenElement : current);
 
 export async function toggleFullscreen() {
   if (isTv) return;
-  const next = !current;
+  const next = !isFullscreen();
   try {
     if (platform === "tauri") {
       await (await tauriWindow()).setFullscreen(next);
