@@ -6,6 +6,7 @@ import { Player } from "./player/Player";
 import { Rail, SECTIONS, type Section } from "./components/Rail";
 import { Layer, useKeys } from "./keys";
 import { canExit, exitApp } from "./platform";
+import { toggleFullscreen } from "./player/fullscreen";
 import { useNow } from "./data/hooks";
 import { clock } from "./format";
 import { Login } from "./screens/Login";
@@ -28,6 +29,8 @@ export function App() {
 
 function Root() {
   const { source } = useSession();
+  // F / F11 work on every screen, also over dialogs.
+  useKeys((action) => (action === "fullscreen" ? (void toggleFullscreen(), true) : false), Layer.app);
   if (!source) return <Login />;
   return <Shell key={source.mode} />;
 }

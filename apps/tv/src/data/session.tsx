@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import type { XtreamCredentials } from "@iptv/core";
 import { createDemoSource, createXtreamSource, type DataSource } from "./source";
 import { DEFAULT_SETTINGS, load, save, type Settings } from "../storage";
-import { setProxyBase } from "../platform";
+import { isTv, setProxyBase } from "../platform";
 
 type Saved = { kind: "xtream"; credentials: XtreamCredentials } | { kind: "demo" } | null;
 
@@ -39,7 +39,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!saved) return null;
     if (saved.kind === "demo") return createDemoSource();
     try {
-      return createXtreamSource(saved.credentials, settings.liveFormat);
+      // Browsers and the desktop webview can't play raw MPEG-TS; only TVs can.
+      return createXtreamSource(saved.credentials, isTv ? settings.liveFormat : "m3u8");
     } catch {
       return null;
     }

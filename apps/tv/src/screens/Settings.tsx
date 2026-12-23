@@ -4,7 +4,8 @@ import { useSession, useSource } from "../data/session";
 import { useAsync } from "../data/hooks";
 import { FocusList } from "../components/FocusList";
 import { longDate } from "../format";
-import { platform, platformLabel } from "../platform";
+import { isTv, platform, platformLabel } from "../platform";
+import { toggleFullscreen, useFullscreen } from "../player/fullscreen";
 import type { Settings as SettingsShape } from "../storage";
 import type { ScreenProps } from "./types";
 
@@ -36,6 +37,7 @@ export function Settings({ active, onExitLeft }: ScreenProps) {
   const account = useAsync(() => source.account(), [source]);
   const [index, setIndex] = useState(0);
   const info = account.data;
+  const fullscreen = useFullscreen();
 
   const rows: Row[] = [
     {
@@ -44,12 +46,14 @@ export function Settings({ active, onExitLeft }: ScreenProps) {
       value: ENGINE_LABEL[settings.engine],
       run: () => updateSettings({ engine: ENGINES[(ENGINES.indexOf(settings.engine) + 1) % ENGINES.length] }),
     },
-    {
-      id: "format",
-      label: "Canlı yayın formatı",
-      value: settings.liveFormat === "m3u8" ? "HLS (m3u8)" : "MPEG-TS (ts)",
-      run: () => updateSettings({ liveFormat: settings.liveFormat === "m3u8" ? "ts" : "m3u8" }),
-    },
+    isTv
+      ? {
+          id: "format",
+          label: "Canlı yayın formatı",
+          value: settings.liveFormat === "m3u8" ? "HLS (m3u8)" : "MPEG-TS (ts)",
+          run: () => updateSettings({ liveFormat: settings.liveFormat === "m3u8" ? "ts" : "m3u8" }),
+        }
+      : { id: "fullscreen", label: "Tam ekran (F11)", value: fullscreen ? "Açık" : "Kapalı", run: () => void toggleFullscreen() },
     {
       id: "preview",
       label: "Kanal önizlemesi",
@@ -97,7 +101,9 @@ export function Settings({ active, onExitLeft }: ScreenProps) {
         )}
       />
       <p className="muted settings__note">
-        Görüntü gelmeyen kanallarda önce Oynatıcı'yı, sonra Canlı yayın formatı'nı değiştirmeyi dene.
+        {isTv
+          ? "Görüntü gelmeyen kanallarda önce Oynatıcı'yı, sonra Canlı yayın formatı'nı değiştirmeyi dene."
+          : "Oynatıcıda: Boşluk duraklat · F tam ekran · M sessiz · + / − ses · Esc geri. Açılmayan filmleri oynatıcıdaki VLC düğmesiyle dene."}
       </p>
     </div>
   );

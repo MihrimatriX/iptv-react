@@ -34,6 +34,20 @@ lives in [`packages/core`](../../packages/core) and is also used by the Next.js 
 
 LG Magic Remote and a mouse work too: hover moves the focus, click selects, the wheel scrolls.
 
+### On a computer
+
+The desktop app and the browser show on-screen controls in the player: play, seek
+bar, volume, full screen and a back button.
+
+| Key or mouse | Action |
+| --- | --- |
+| F, F11 or double click | Full screen |
+| Space, K or click | Play/pause |
+| ◀ ▶ | Seek 10 s in movies |
+| ▲ ▼ | Previous/next channel |
+| M, + and −, wheel | Mute, volume |
+| Esc or the mouse's back button | Leave full screen, then go back |
+
 ## Develop
 
 ```bash
@@ -93,8 +107,19 @@ npm run desktop:dev      # window with hot reload
 npm run desktop:build    # installers in src-tauri/target/release/bundle
 ```
 
-Needs Rust and, on Linux, `libwebkit2gtk-4.1-dev` plus GStreamer plugins for
-media. CI builds Windows, macOS and Linux installers on `v*` tags or when the
+Needs Rust, plus on Windows the Visual Studio C++ build tools and on Linux
+`libwebkit2gtk-4.1-dev` with GStreamer plugins for media.
+
+- API calls and HLS go through Rust, so CORS doesn't apply. The app sends the
+  webview's User-Agent and no `Origin`, like a normal player.
+- Formats the webview can't decode (HEVC on many PCs, AC-3 sound, some `.mkv` and
+  `.avi` films) open in VLC, IINA or mpv with one click when one is installed.
+- The window remembers its size and position, and a second start brings the
+  running window to the front.
+- The installers aren't code-signed, so Windows SmartScreen and macOS Gatekeeper
+  warn on first start.
+
+CI builds Windows, macOS and Linux installers on `v*` tags or when the
 workflow is run by hand with "desktop" ticked.
 
 ## Optional proxy

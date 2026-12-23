@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { epgProgress, nowAndNext } from "@iptv/core";
 import { useSession } from "../data/session";
 import { useNow, useShortEpg } from "../data/hooks";
@@ -10,12 +10,18 @@ import { clock, duration as formatDuration } from "../format";
 import { attach, type EngineHandle } from "./engine";
 import { usePlayer } from "./PlayerContext";
 import { getResume, setResume } from "./resume";
+import { ControlButton, Controls, Slider } from "./Controls";
+import { isFullscreen, toggleFullscreen } from "./fullscreen";
+import { canOpenExternal, isTv, openExternal } from "../platform";
+import { load, save } from "../storage";
 
 type Status = "loading" | "playing" | "paused" | "buffering" | "reconnecting" | "error";
 
 const MAX_RECONNECTS = 5;
 const STALL_RELOAD_MS = 15_000;
 const OVERLAY_MS = 5_000;
+/** A second click within this time is a double click (full screen), not a pause. */
+const DOUBLE_CLICK_MS = 220;
 
 /**
  * The single <video> of the app. It sits above every screen and is either laid
@@ -33,6 +39,7 @@ export function Player() {
   const [overlay, setOverlay] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
   const [seekTarget, setSeekTarget] = useState<number | null>(null);
+  const [sound, setSound] = useState(() => load("volume", { level: 1, muted: false }));
   // Retry counter scoped to the current item, so a new item always starts at 0.
   const [retry, setRetry] = useState({ key: "", n: 0 });
   const attempt = item && retry.key === item.key ? retry.n : 0;
@@ -45,6 +52,7 @@ export function Player() {
   const reconnects = useRef(0);
   const overlayTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const seekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const clickTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const live = item?.kind === "live";
   const full = mode === "full";
 
@@ -103,6 +111,7 @@ export function Player() {
         video.play().catch(() => {
           // Autoplay with sound refused (desktop browsers): retry muted.
           video.muted = true;
+          if (!isTv) setSound((current) => ({ ...current, muted: true }));
           video.play().catch(() => undefined);
         });
       },
@@ -156,6 +165,21 @@ export function Player() {
     if (item) flash();
   }, [item, flash]);
 
+  // TVs own their volume; on desktop it is ours to keep between sessions.
+  const hasItem = !!item;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (isTv || !video) return;
+    video.volume = sound.level;
+    video.muted = sound.muted;
+  }, [sound, hasItem]);
+
+  const changeSound = (next: { level: number; muted: boolean }) => {
+    setSound(next);
+    save("volume", next);
+    flash();
+  };
+
   // Video element events → status.
   useEffect(() => {
     const video = videoRef.current;
@@ -193,8 +217,10 @@ export function Player() {
     };
   }, [item, savePosition]);
 
-  // TV multitasking / minimised window: release the decoder, resume after.
+  // TV multitasking: release the decoder, resume after. Desktop keeps playing:
+  // there "hidden" also means another window covers this one.
   useEffect(() => {
+    if (!isTv) return;
     const onVisibility = () => {
       const video = videoRef.current;
       if (!video || !item) return;
@@ -211,6 +237,8 @@ export function Player() {
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, [item, live, savePosition, bump]);
 
+  const stepVolume = (delta: number) => changeSound({ level: Math.min(1, Math.max(0, sound.level + delta)), muted: false });
+
   const togglePlay = () => {
     const video = videoRef.current;
     if (!video) return;
@@ -219,39 +247,65 @@ export function Player() {
     flash();
   };
 
-  const seekBy = (seconds: number) => {
+  const seekTo = (position: number, waitMs: number) => {
     const video = videoRef.current;
     if (!video || live || !Number.isFinite(video.duration)) return;
-    // Presses accumulate into one seek; TVs re-buffer on every seek.
-    const base = seekTarget ?? video.currentTime;
-    const target = Math.max(0, Math.min(video.duration - 1, base + seconds));
+    const target = Math.max(0, Math.min(video.duration - 1, position));
     setSeekTarget(target);
     flash();
     clearTimeout(seekTimer.current);
     seekTimer.current = setTimeout(() => {
       video.currentTime = target;
       setSeekTarget(null);
-    }, 700);
+    }, waitMs);
+  };
+  // Presses accumulate into one seek; TVs re-buffer on every seek.
+  const seekBy = (seconds: number) => seekTo((seekTarget ?? videoRef.current?.currentTime ?? 0) + seconds, isTv ? 700 : 300);
+
+  const reload = () => {
+    reconnects.current = 0;
+    bump();
+  };
+
+  const leave = () => {
+    if (live) player.setMode("preview");
+    else {
+      savePosition();
+      player.stop();
+    }
+  };
+
+  const playExternally = () => {
+    if (!item) return;
+    openExternal(item.url).then(
+      () => {
+        // Many accounts allow one connection; free ours for the other player.
+        savePosition();
+        player.stop();
+      },
+      (error: unknown) => say(String(error))
+    );
   };
 
   useKeys(
-    (action) => {
+    (action, event) => {
       if (!item) return false;
-      if (status === "error") {
-        if (action === "ok") {
-          reconnects.current = 0;
-          bump();
-          return true;
-        }
-      }
+      if (status === "error" && action === "ok") return reload(), true;
       switch (action) {
         case "back":
+          // Esc leaves full screen first, as in every desktop player.
+          if (event?.key === "Escape" && isFullscreen()) void toggleFullscreen();
+          else leave();
+          return true;
         case "stop":
-          if (live) player.setMode("preview");
-          else {
-            savePosition();
-            player.stop();
-          }
+          leave();
+          return true;
+        case "mute":
+          changeSound({ ...sound, muted: !sound.muted });
+          return true;
+        case "volUp":
+        case "volDown":
+          stepVolume(action === "volUp" ? 0.05 : -0.05);
           return true;
         case "ok":
           if (live) {
@@ -312,6 +366,22 @@ export function Player() {
       : undefined;
   const hidden = mode === "hidden" || (mode === "preview" && !previewRect);
   const showOverlay = full && (overlay || status !== "playing" || seekTarget != null);
+  const pointer = full && !isTv;
+  const controls = pointer && status !== "error" && (
+    <Controls
+      live={live}
+      playing={status !== "paused"}
+      volume={sound.level}
+      muted={sound.muted}
+      canStep={(player.queue?.length ?? 0) > 1}
+      onTogglePlay={togglePlay}
+      onStep={(delta) => player.step(delta) && flash()}
+      onSeekBy={seekBy}
+      onMute={() => changeSound({ ...sound, muted: !sound.muted })}
+      onVolume={(level) => changeSound({ level, muted: false })}
+      onExternal={playExternally}
+    />
+  );
 
   return (
     <div
@@ -320,7 +390,17 @@ export function Player() {
       onMouseMove={() => full && flash()}
       onClick={() => {
         if (mode === "preview") player.setMode("full");
+        else if (pointer && status !== "error") {
+          clearTimeout(clickTimer.current);
+          clickTimer.current = setTimeout(togglePlay, DOUBLE_CLICK_MS);
+        }
       }}
+      onDoubleClick={() => {
+        if (!pointer) return;
+        clearTimeout(clickTimer.current);
+        void toggleFullscreen();
+      }}
+      onWheel={(event) => pointer && event.deltaY !== 0 && stepVolume(event.deltaY < 0 ? 0.05 : -0.05)}
     >
       <video ref={videoRef} className="player__video" playsInline />
       {(status === "loading" || status === "buffering" || status === "reconnecting") && (
@@ -332,17 +412,35 @@ export function Player() {
       {status === "error" && (
         <div className="player__center player__error">
           <p className="state__title">Yayın açılamadı</p>
-          {full && <p className="muted">OK: Tekrar dene · Geri: Kapat</p>}
+          {full && isTv && <p className="muted">OK: Tekrar dene · Geri: Kapat</p>}
+          {pointer && (
+            <>
+              {canOpenExternal && <p className="muted">Sunucu dosyayı vermedi ya da görüntü biçimi desteklenmiyor. VLC çoğu biçimi açar.</p>}
+              <div className="player__actions">
+                <button type="button" tabIndex={-1} className="button button--primary" onClick={reload}>
+                  Tekrar dene
+                </button>
+                {canOpenExternal && (
+                  <button type="button" tabIndex={-1} className="button" onClick={playExternally}>
+                    VLC ile aç
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
-      {full && showOverlay && (live ? <LiveOverlay /> : <VodOverlay time={time} seekTarget={seekTarget} status={status} />)}
+      {full && showOverlay && (live ? <LiveOverlay>{controls}</LiveOverlay> : (
+        <VodOverlay time={time} seekTarget={seekTarget} status={status} onSeek={(position) => seekTo(position, 120)}>{controls}</VodOverlay>
+      ))}
+      {pointer && showOverlay && <ControlButton icon="back" label="Geri (Esc)" className="control--back" onClick={leave} />}
       {full && toast && <div className="toast">{toast}</div>}
       {full && source?.mode === "demo" && <div className="player__badge">DEMO</div>}
     </div>
   );
 }
 
-function LiveOverlay() {
+function LiveOverlay({ children }: { children: ReactNode }) {
   const { item, queue } = usePlayer();
   const { source, favorites } = useSession();
   const now = useNow(15_000);
@@ -385,28 +483,39 @@ function LiveOverlay() {
         </div>
         <div className="overlay-bottom__side muted">
           {queue && `${queue.index + 1} / ${queue.length}`}
-          <div className="overlay-hints">▲▼ Kanal · ● Favori · Geri: Liste</div>
+          <div className="overlay-hints">{isTv ? "▲▼ Kanal · ● Favori · Geri: Liste" : "↑ ↓ kanal · R favori"}</div>
         </div>
+        {children}
       </div>
     </>
   );
 }
 
-function VodOverlay({ time, seekTarget, status }: { time: { current: number; total: number }; seekTarget: number | null; status: Status }) {
+interface VodOverlayProps {
+  time: { current: number; total: number };
+  seekTarget: number | null;
+  status: Status;
+  onSeek(position: number): void;
+  children: ReactNode;
+}
+
+function VodOverlay({ time, seekTarget, status, onSeek, children }: VodOverlayProps) {
   const { item } = usePlayer();
   if (!item) return null;
   const position = seekTarget ?? time.current;
+  const progress = time.total ? position / time.total : 0;
   return (
     <div className="overlay-bottom overlay-bottom--vod">
       <div className="overlay-bottom__title">{item.title}</div>
       {item.subtitle && <div className="muted">{item.subtitle}</div>}
       <div className="vod-bar">
-        <Icon name={status === "paused" ? "play" : "pause"} className="vod-bar__icon" />
+        {isTv && <Icon name={status === "paused" ? "play" : "pause"} className="vod-bar__icon" />}
         <span>{formatDuration(position)}</span>
-        <ProgressBar value={time.total ? position / time.total : 0} />
+        {isTv ? <ProgressBar value={progress} /> : <Slider value={progress} label="Konum" onChange={(ratio) => onSeek(ratio * time.total)} />}
         <span>{formatDuration(time.total)}</span>
       </div>
-      <div className="overlay-hints">OK: Oynat/Duraklat · ◀ ▶ 10 sn · ⏪ ⏩ 30 sn · Geri: Çık</div>
+      {isTv && <div className="overlay-hints">OK: Oynat/Duraklat · ◀ ▶ 10 sn · ⏪ ⏩ 30 sn · Geri: Çık</div>}
+      {children}
     </div>
   );
 }

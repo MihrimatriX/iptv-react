@@ -7,6 +7,8 @@ import { ErrorState, Spinner } from "../components/Feedback";
 import { FocusList } from "../components/FocusList";
 import { Icon } from "../components/icons";
 import { Layer, isPointerActive, useKeys } from "../keys";
+import { isTv } from "../platform";
+import { ControlButton } from "../player/Controls";
 import { duration, runtime, year } from "../format";
 import { usePlayer, type PlayItem } from "../player/PlayerContext";
 import { getResume, setResume } from "../player/resume";
@@ -59,6 +61,10 @@ function Backdrop({ src, fallback }: { src: string | null | undefined; fallback?
   );
 }
 
+/** Mouse users have no Back key; TVs do. */
+const BackButton = ({ onBack }: { onBack(): void }) =>
+  isTv ? null : <ControlButton icon="back" label="Geri (Esc)" className="control--back" onClick={onBack} />;
+
 export function MovieDetail({ item, active, onBack }: DetailProps & { item: VodItem }) {
   const source = useSource();
   const player = usePlayer();
@@ -106,6 +112,7 @@ export function MovieDetail({ item, active, onBack }: DetailProps & { item: VodI
   return (
     <div className="detail">
       <Backdrop src={d?.backdrop} fallback={d?.poster ?? item.poster} />
+      <BackButton onBack={onBack} />
       <div className="detail__body">
         <Artwork src={d?.poster ?? item.poster} title={item.name} variant="poster" className="detail__poster" />
         <div className="detail__info">
@@ -214,6 +221,7 @@ export function SeriesDetail({ item, active, onBack }: DetailProps & { item: Ser
   return (
     <div className="detail detail--series">
       <Backdrop src={d?.backdrop} fallback={d?.poster ?? item.poster} />
+      <BackButton onBack={onBack} />
       <div className="detail__body">
         <div className="detail__info detail__info--narrow">
           <h1 className="detail__title">{d?.title || item.name}</h1>

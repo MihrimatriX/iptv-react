@@ -61,7 +61,22 @@ export async function initPlatform() {
     // Panels and CDNs rarely send CORS headers. Tauri's HTTP plugin runs the
     // request in Rust, so API calls and hls.js (FetchLoader uses self.fetch) get through.
     const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
-    window.fetch = tauriFetch as typeof window.fetch;
+    // Panels and CDNs often turn away unknown clients, so send the webview's own
+    // User-Agent, the same one its <video> element sends for films.
+    const webviewFetch = window.fetch.bind(window);
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      // Tauri delivers its own messages with the global fetch. Sending those
+      // through the plugin, itself such a message, would loop for ever.
+      const url = input instanceof Request ? input.url : String(input);
+      if (/^(ipc:|https?:\/\/ipc\.localhost\/)/.test(url)) return webviewFetch(input, init);
+      const headers = new Headers(input instanceof Request ? input.headers : undefined);
+      new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
+      if (!headers.has("User-Agent")) headers.set("User-Agent", navigator.userAgent);
+      // The plugin would add "Origin: http://tauri.localhost", which hotlink
+      // protection refuses; an empty value removes the header.
+      headers.set("Origin", "");
+      return tauriFetch(input, { ...init, headers });
+    }) as typeof window.fetch;
   }
 }
 
@@ -148,6 +163,15 @@ function lunaCall<T>(uri: string, params: Record<string, unknown>): Promise<T> {
 async function lunaFetch(url: string): Promise<Response> {
   const message = await lunaCall<{ status: number; body: string }>("luna://com.afu.iptv.service/fetch", { url });
   return new Response(message.body, { status: message.status || 200 });
+}
+
+/** The desktop webview has no codec for some films (HEVC, AC3, AVI); VLC does. */
+export const canOpenExternal = platform === "tauri";
+
+/** Starts VLC, IINA or mpv with the stream and returns the player's name. */
+export async function openExternal(url: string): Promise<string> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string>("open_external", { url: proxyBase ? viaProxy(url) : url });
 }
 
 /** Leaves the app (TV) or closes the window (desktop). */

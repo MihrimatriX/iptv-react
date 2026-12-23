@@ -12,6 +12,15 @@ const paths = {
   back: "M15 5l-7 7 7 7",
   grid: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
   exit: "M14 4h6v16h-6 M10 8l-4 4 4 4 M6 12h10",
+  previous: "M18 5l-9 7 9 7z M6 5v14",
+  next: "M6 5l9 7-9 7z M18 5v14",
+  rewind: "M12 6l-7 6 7 6z M20 6l-7 6 7 6z",
+  forward: "M12 6l7 6-7 6z M4 6l7 6-7 6z",
+  volume: "M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a8 8 0 0 1 0 11",
+  muted: "M4 9h4l5-4v14l-5-4H4z M17 9.5l5 5 M22 9.5l-5 5",
+  expand: "M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5",
+  shrink: "M9 4v5H4 M20 9h-5V4 M15 20v-5h5 M4 15h5v5",
+  external: "M13 4h7v7 M20 4l-9 9 M18 14v6H4V6h6",
 } as const;
 
 export type IconName = keyof typeof paths;
