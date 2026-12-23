@@ -1,16 +1,18 @@
-import 'dart:isolate';
+import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/storage/prefs_storage.dart';
+import '../../../core/media_source.dart';
+import '../../../core/search.dart';
+import '../../../core/storage/catalog_cache.dart';
 import '../../../core/xtream/xtream_client.dart';
 import '../../../core/xtream/xtream_models.dart';
-import '../../auth/providers/auth_provider.dart';
-import '../../demo/demo_catalog.dart';
 import 'favorites_provider.dart';
 import 'recents_provider.dart';
 
 const catalogCacheTtl = Duration(minutes: 5);
+
+final catalogCacheProvider = Provider<CatalogCache>((ref) => CatalogCache());
 
 class CatalogState {
   const CatalogState({
@@ -18,229 +20,129 @@ class CatalogState {
     this.isLoading = false,
     this.isRefreshing = false,
     this.error,
-    this.fromCache = false,
   });
 
   final List<ChannelCategory> categories;
+
+  /// First load: nothing to show yet.
   final bool isLoading;
+
+  /// Channels are on screen while a newer list is on its way.
   final bool isRefreshing;
   final String? error;
-  final bool fromCache;
-
-  List<ChannelStream> get allStreams =>
-      categories.expand((c) => c.streams).toList();
-
-  CatalogState copyWith({
-    List<ChannelCategory>? categories,
-    bool? isLoading,
-    bool? isRefreshing,
-    String? error,
-    bool? fromCache,
-    bool clearError = false,
-  }) {
-    return CatalogState(
-      categories: categories ?? this.categories,
-      isLoading: isLoading ?? this.isLoading,
-      isRefreshing: isRefreshing ?? this.isRefreshing,
-      error: clearError ? null : (error ?? this.error),
-      fromCache: fromCache ?? this.fromCache,
-    );
-  }
 }
 
-class CatalogNotifier extends StateNotifier<CatalogState> {
-  CatalogNotifier(this._ref) : super(const CatalogState()) {
-    _boot();
+/// Live channels: the cached list first, then the panel's when it is stale.
+class CatalogNotifier extends Notifier<CatalogState> {
+  /// Bumped on every load, so an answer for an older account or an older
+  /// refresh is dropped.
+  int _run = 0;
+
+  @override
+  CatalogState build() {
+    final source = ref.watch(mediaSourceProvider);
+    _run++;
+    if (source == null) return const CatalogState();
+    Future.microtask(() => _load(source));
+    return const CatalogState(isLoading: true);
   }
 
-  final Ref _ref;
+  Future<void> _load(MediaSource source, {bool force = false}) async {
+    final run = ++_run;
+    bool stale() => !ref.mounted || run != _run;
 
-  Future<void> _boot() async {
-    final auth = _ref.read(authProvider);
-    if (auth.credentials == null) return;
-    await load(forceRefresh: false);
-  }
-
-  Future<void> load({bool forceRefresh = false}) async {
-    final auth = _ref.read(authProvider);
-    final creds = auth.credentials;
-    if (creds == null) {
-      state = const CatalogState(error: 'Oturum bulunamadı.');
-      return;
-    }
-
-    // Demo mode: load rich fake catalog instantly (no network / cache).
-    if (creds.isDemo) {
-      state = CatalogState(
-        categories: buildDemoCatalog(),
-        fromCache: false,
-      );
-      return;
-    }
-
-    final prefs = _ref.read(prefsStorageProvider);
-    final cached = await _readCache(prefs);
-    if (!mounted) return;
-    final cacheFresh = cached != null &&
-        DateTime.now().difference(cached.$2) < catalogCacheTtl;
-
-    if (!forceRefresh && cacheFresh) {
-      state = CatalogState(
-        categories: cached.$1,
-        fromCache: true,
-      );
-      return;
-    }
-
-    if (cached != null && !forceRefresh) {
-      state = CatalogState(
-        categories: cached.$1,
-        fromCache: true,
-        isRefreshing: true,
-      );
-    } else {
-      state = state.copyWith(
-        isLoading: state.categories.isEmpty,
-        isRefreshing: state.categories.isNotEmpty,
-        clearError: true,
-      );
+    final cache = ref.read(catalogCacheProvider);
+    final key = source.cacheKey;
+    if (!force && key != null) {
+      final cached = await cache.read(key);
+      if (stale()) return;
+      if (cached != null) {
+        final fresh =
+            DateTime.now().difference(cached.savedAt) < catalogCacheTtl;
+        state = CatalogState(
+          categories: cached.categories,
+          isRefreshing: !fresh,
+        );
+        if (fresh) return;
+      }
     }
 
     try {
-      final client = _ref.read(xtreamClientProvider);
-      final categories = await client.getCategoriesWithStreams(creds);
-      if (!mounted) return;
-      state = CatalogState(categories: categories, fromCache: false);
-      await _writeCache(prefs, categories);
-    } on XtreamApiException catch (e) {
-      if (!mounted) return;
-      if (state.categories.isNotEmpty) {
-        state = state.copyWith(
-          isLoading: false,
-          isRefreshing: false,
-          error: e.message,
-        );
-      } else {
-        state = CatalogState(error: e.message);
-      }
+      final categories = await source.liveCatalog();
+      if (stale()) return;
+      state = CatalogState(categories: categories);
+      if (key != null) await cache.write(key, categories);
     } catch (e) {
-      if (!mounted) return;
-      final message = 'Katalog yüklenemedi: $e';
-      if (state.categories.isNotEmpty) {
-        state = state.copyWith(
-          isLoading: false,
-          isRefreshing: false,
-          error: message,
-        );
-      } else {
-        state = CatalogState(error: message);
-      }
+      if (stale()) return;
+      state = CatalogState(
+        categories: state.categories,
+        error: e is XtreamApiException ? e.message : 'Kanallar yüklenemedi: $e',
+      );
     }
   }
 
-  Future<void> refresh() => load(forceRefresh: true);
-
-  Future<void> clearCache() async {
-    await _ref.read(prefsStorageProvider).clearCache();
-  }
-
-  Future<(List<ChannelCategory>, DateTime)?> _readCache(
-    PrefsStorage prefs,
-  ) async {
-    final payload = prefs.readCachePayload();
-    final atMs = prefs.readCacheAtMs();
-    if (payload == null || atMs == null) return null;
-    try {
-      // Off the UI isolate: the cache can be several MB on big panels.
-      final categories = await Isolate.run(() => _decodeCache(payload));
-      return (categories, DateTime.fromMillisecondsSinceEpoch(atMs));
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _writeCache(
-    PrefsStorage prefs,
-    List<ChannelCategory> categories,
-  ) async {
-    final payload = await Isolate.run(() => _encodeCache(categories));
-    await prefs.writeCache(
-      payloadJson: payload,
-      atMs: DateTime.now().millisecondsSinceEpoch,
+  Future<void> refresh() async {
+    final source = ref.read(mediaSourceProvider);
+    if (source == null) return;
+    state = CatalogState(
+      categories: state.categories,
+      isLoading: state.categories.isEmpty,
+      isRefreshing: state.categories.isNotEmpty,
     );
+    await _load(source, force: true);
   }
+
+  Future<void> clearCache() => ref.read(catalogCacheProvider).clear();
 }
 
-// Top-level so the Isolate.run closures don't capture the notifier (its Ref
-// can't be sent across isolates).
-List<ChannelCategory> _decodeCache(String payload) {
-  final decoded = PrefsStorage.decodeJson(payload);
-  if (decoded is! List) throw const FormatException('bad catalog cache');
-  return decoded
-      .whereType<Map>()
-      .map((e) => ChannelCategory.fromJson(Map<String, dynamic>.from(e)))
-      .toList();
-}
+final catalogProvider = NotifierProvider<CatalogNotifier, CatalogState>(
+  CatalogNotifier.new,
+);
 
-String _encodeCache(List<ChannelCategory> categories) =>
-    PrefsStorage.encodeJson(categories.map((c) => c.toJson()).toList());
-
-final catalogProvider =
-    StateNotifierProvider<CatalogNotifier, CatalogState>((ref) {
-  // Rebuild catalog when auth identity or demo flag changes.
-  ref.watch(authProvider.select((s) => '${s.credentials?.username}|${s.isDemo}'));
-  return CatalogNotifier(ref);
-});
-
-final searchQueryProvider = StateProvider<String>((ref) => '');
-
-final _letterOrDigit = RegExp(r'[\p{L}\p{N}]', unicode: true);
-const _foldFrom = 'çğıöşüâîû';
-const _foldTo = 'cgiosuaiu';
-
-/// Forgiving search key: lowercase, Turkish accents dropped (ü→u, ı→i),
-/// spaces/punctuation removed so "tv 8" finds "TV8". Mirrors web's
-/// foldForSearch() in src/lib/search.ts.
-String foldForSearch(String text) {
-  final out = StringBuffer();
-  for (final rune in text.toLowerCase().runes) {
-    final char = String.fromCharCode(rune);
-    final i = _foldFrom.indexOf(char);
-    if (i >= 0) {
-      out.write(_foldTo[i]);
-    } else if (_letterOrDigit.hasMatch(char)) {
-      // Also drops the combining dot left by 'İ'.toLowerCase().
-      out.write(char);
-    }
-  }
-  return out.toString();
-}
-
-/// Folded names memoized per stream object: re-folding every channel on each
-/// keystroke made typing laggy on catalogs with tens of thousands of entries.
-final _searchKeys = Expando<String>();
-
-final filteredStreamsProvider = Provider<List<ChannelStream>>((ref) {
-  final catalog = ref.watch(catalogProvider);
-  final query = foldForSearch(ref.watch(searchQueryProvider));
-  final streams = catalog.allStreams;
-  if (query.isEmpty) return streams;
-  return streams
-      .where((s) => (_searchKeys[s] ??= foldForSearch(s.name)).contains(query))
-      .toList();
+final allChannelsProvider = Provider<List<ChannelStream>>((ref) {
+  final categories = ref.watch(catalogProvider.select((s) => s.categories));
+  return [for (final category in categories) ...category.streams];
 });
 
 /// Recently watched channels that still exist in the catalog.
 final recentStreamsProvider = Provider<List<ChannelStream>>((ref) {
   final ids = ref.watch(recentsProvider);
   if (ids.isEmpty) return const [];
-  final byId = {for (final s in ref.watch(catalogProvider).allStreams) s.id: s};
+  final byId = {for (final s in ref.watch(allChannelsProvider)) s.id: s};
   return [for (final id in ids) ?byId[id]];
 });
 
 final favoriteStreamsProvider = Provider<List<ChannelStream>>((ref) {
-  final favorites = ref.watch(favoritesProvider);
-  final streams = ref.watch(catalogProvider).allStreams;
-  return streams.where((s) => favorites.contains(s.id)).toList()
-    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  final favorites = ref.watch(favoriteChannelsProvider);
+  if (favorites.isEmpty) return const [];
+  // A set: panels list some channels in more than one category.
+  final streams = {
+    for (final s in ref.watch(allChannelsProvider))
+      if (favorites.contains(s.id)) s,
+  }.toList();
+  sortByName(streams, (channel) => channel.name);
+  return streams;
 });
+
+/// Now and next for one channel; kept for five minutes while zapping around.
+final epgProvider = FutureProvider.autoDispose
+    .family<List<EpgEntry>, ChannelStream>((ref, channel) async {
+      final source = ref.watch(mediaSourceProvider);
+      if (source == null) return const [];
+      final entries = await source.shortEpg(channel);
+      ref.cacheFor(const Duration(minutes: 5));
+      return entries;
+    });
+
+extension on Ref {
+  void cacheFor(Duration duration) {
+    final link = keepAlive();
+    // Expires even while on screen, so a channel left open gets its next
+    // programmes.
+    final timer = Timer(duration, () {
+      link.close();
+      invalidateSelf();
+    });
+    onDispose(timer.cancel);
+  }
+}

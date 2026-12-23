@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Cinematic streaming palette — blue accent for dark & light stages.
 @immutable
@@ -171,8 +171,11 @@ class AppColors extends ThemeExtension<AppColors> {
       overlay: Color.lerp(overlay, other.overlay, t)!,
       glass: Color.lerp(glass, other.glass, t)!,
       skeletonBase: Color.lerp(skeletonBase, other.skeletonBase, t)!,
-      skeletonHighlight:
-          Color.lerp(skeletonHighlight, other.skeletonHighlight, t)!,
+      skeletonHighlight: Color.lerp(
+        skeletonHighlight,
+        other.skeletonHighlight,
+        t,
+      )!,
       divider: Color.lerp(divider, other.divider, t)!,
     );
   }

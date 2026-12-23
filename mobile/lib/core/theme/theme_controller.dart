@@ -1,57 +1,46 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../features/browse/providers/favorites_provider.dart';
 import '../storage/prefs_storage.dart';
 
-final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {
-  return ref.watch(prefsStorageProvider);
-});
+final themeModeProvider = NotifierProvider<ThemeModeNotifier, ThemeMode>(
+  ThemeModeNotifier.new,
+);
 
-final themeModeProvider =
-    StateNotifierProvider<ThemeModeNotifier, ThemeMode>((ref) {
-  return ThemeModeNotifier(ref.watch(settingsRepositoryProvider));
-});
-
-class ThemeModeNotifier extends StateNotifier<ThemeMode> {
-  ThemeModeNotifier(this._repo) : super(_repo.readThemeMode());
-
-  final SettingsRepository _repo;
+class ThemeModeNotifier extends Notifier<ThemeMode> {
+  @override
+  ThemeMode build() => ref.watch(settingsRepositoryProvider).readThemeMode();
 
   Future<void> setMode(ThemeMode mode) async {
     state = mode;
-    await _repo.writeThemeMode(mode);
+    await ref.read(settingsRepositoryProvider).writeThemeMode(mode);
   }
 }
 
-final wakeLockEnabledProvider =
-    StateNotifierProvider<WakeLockNotifier, bool>((ref) {
-  return WakeLockNotifier(ref.watch(settingsRepositoryProvider));
-});
+final wakeLockEnabledProvider = NotifierProvider<WakeLockNotifier, bool>(
+  WakeLockNotifier.new,
+);
 
-class WakeLockNotifier extends StateNotifier<bool> {
-  WakeLockNotifier(this._repo) : super(_repo.readWakeLockEnabled());
-
-  final SettingsRepository _repo;
+class WakeLockNotifier extends Notifier<bool> {
+  @override
+  bool build() => ref.watch(settingsRepositoryProvider).readWakeLockEnabled();
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    await _repo.writeWakeLockEnabled(enabled);
+    await ref.read(settingsRepositoryProvider).writeWakeLockEnabled(enabled);
   }
 }
 
-final lastCategoryIdProvider =
-    StateNotifierProvider<LastCategoryNotifier, String?>((ref) {
-  return LastCategoryNotifier(ref.watch(settingsRepositoryProvider));
-});
+final lastCategoryIdProvider = NotifierProvider<LastCategoryNotifier, String?>(
+  LastCategoryNotifier.new,
+);
 
-class LastCategoryNotifier extends StateNotifier<String?> {
-  LastCategoryNotifier(this._repo) : super(_repo.readLastCategoryId());
-
-  final SettingsRepository _repo;
+class LastCategoryNotifier extends Notifier<String?> {
+  @override
+  String? build() => ref.watch(settingsRepositoryProvider).readLastCategoryId();
 
   Future<void> setCategoryId(String? id) async {
     state = id;
-    await _repo.writeLastCategoryId(id);
+    await ref.read(settingsRepositoryProvider).writeLastCategoryId(id);
   }
 }

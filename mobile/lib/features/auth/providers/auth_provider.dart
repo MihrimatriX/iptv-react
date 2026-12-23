@@ -4,16 +4,18 @@ import '../../../core/storage/prefs_storage.dart';
 import '../../../core/storage/secure_storage.dart';
 import '../../../core/xtream/normalize_api_base.dart';
 import '../../../core/xtream/xtream_client.dart';
-import '../../browse/providers/favorites_provider.dart';
 import '../models/credentials.dart';
 
-final credentialStoreProvider = Provider<CredentialStore>((ref) {
-  return CredentialStore();
-});
+final credentialStoreProvider = Provider<CredentialStore>(
+  (ref) => const CredentialStore(),
+);
 
-final xtreamClientProvider = Provider<XtreamClient>((ref) {
-  return XtreamClient();
-});
+/// Checks an account before it is saved. Overridden in tests.
+final credentialCheckProvider =
+    Provider<Future<void> Function(IptvCredentials)>(
+      (ref) =>
+          (credentials) => XtreamClient(credentials).account(),
+    );
 
 enum AuthStatus { unknown, authenticated, unauthenticated }
 
@@ -25,76 +27,55 @@ class AuthState {
     this.isBusy = false,
   });
 
+  const AuthState.signedIn(IptvCredentials this.credentials)
+    : status = AuthStatus.authenticated,
+      error = null,
+      isBusy = false;
+
+  const AuthState.signedOut({this.error, this.isBusy = false})
+    : status = AuthStatus.unauthenticated,
+      credentials = null;
+
   final AuthStatus status;
   final IptvCredentials? credentials;
   final String? error;
   final bool isBusy;
 
   bool get isDemo => credentials?.isDemo == true;
-
-  AuthState copyWith({
-    AuthStatus? status,
-    IptvCredentials? credentials,
-    String? error,
-    bool? isBusy,
-    bool clearError = false,
-    bool clearCredentials = false,
-  }) {
-    return AuthState(
-      status: status ?? this.status,
-      credentials:
-          clearCredentials ? null : (credentials ?? this.credentials),
-      error: clearError ? null : (error ?? this.error),
-      isBusy: isBusy ?? this.isBusy,
-    );
-  }
 }
 
-class AuthNotifier extends StateNotifier<AuthState> {
-  AuthNotifier(this._store, this._client, this._settings)
-      : super(const AuthState(status: AuthStatus.unknown)) {
-    _bootstrap();
-  }
+class AuthNotifier extends Notifier<AuthState> {
+  SettingsRepository get _settings => ref.read(settingsRepositoryProvider);
+  CredentialStore get _store => ref.read(credentialStoreProvider);
 
-  final CredentialStore _store;
-  final XtreamClient _client;
-  final SettingsRepository _settings;
-
-  Future<void> _bootstrap() async {
-    try {
-      // Restore demo session first (no secure credentials).
-      if (_settings.readDemoSession()) {
-        state = const AuthState(
-          status: AuthStatus.authenticated,
-          credentials: IptvCredentials.demo,
-        );
-        return;
-      }
-
-      final creds = await _store.read();
-      if (creds == null) {
-        state = const AuthState(status: AuthStatus.unauthenticated);
-      } else {
-        state = AuthState(
-          status: AuthStatus.authenticated,
-          credentials: creds,
-        );
-      }
-    } catch (_) {
-      state = const AuthState(status: AuthStatus.unauthenticated);
+  @override
+  AuthState build() {
+    // The demo flag is readable at once; no splash needed.
+    if (_settings.readDemoSession()) {
+      return const AuthState.signedIn(IptvCredentials.demo);
     }
+    _restore();
+    return const AuthState(status: AuthStatus.unknown);
   }
 
-  /// Enter UI showcase mode without real Xtream credentials.
+  Future<void> _restore() async {
+    IptvCredentials? saved;
+    try {
+      saved = await _store.read();
+    } catch (_) {
+      // Unreadable keystore (e.g. a backup from another phone): sign in again.
+    }
+    if (!ref.mounted || state.status != AuthStatus.unknown) return;
+    state = saved == null
+        ? const AuthState.signedOut()
+        : AuthState.signedIn(saved);
+  }
+
+  /// UI showcase without an account.
   Future<void> enterDemo() async {
-    state = state.copyWith(isBusy: true, clearError: true);
     await _store.clear();
     await _settings.writeDemoSession(true);
-    state = const AuthState(
-      status: AuthStatus.authenticated,
-      credentials: IptvCredentials.demo,
-      isBusy: false,
-    );
+    state = const AuthState.signedIn(IptvCredentials.demo);
   }
 
   Future<bool> login({
@@ -103,67 +84,38 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String password,
     String? userAgent,
   }) async {
-    state = state.copyWith(isBusy: true, clearError: true);
-
+    state = const AuthState.signedOut(isBusy: true);
     try {
-      final normalized = normalizeXtreamApiBase(apiBase);
-      final creds = IptvCredentials(
-        apiBase: normalized,
+      final agent = userAgent?.trim() ?? '';
+      final credentials = IptvCredentials(
+        apiBase: normalizeXtreamApiBase(apiBase),
         username: username.trim(),
         password: password,
-        userAgent: (userAgent == null || userAgent.trim().isEmpty)
-            ? null
-            : userAgent.trim(),
+        userAgent: agent.isEmpty ? null : agent,
       );
-
-      if (!creds.isValid) {
-        state = state.copyWith(
-          isBusy: false,
-          error: 'API Base URL, kullanıcı adı ve şifre gereklidir.',
-        );
-        return false;
-      }
-
-      await _client.validateCredentials(creds);
+      // Before saving, so a typo doesn't land on an empty screen.
+      await ref.read(credentialCheckProvider)(credentials);
       await _settings.writeDemoSession(false);
-      await _store.save(creds);
-
-      state = AuthState(
-        status: AuthStatus.authenticated,
-        credentials: creds,
-        isBusy: false,
-      );
+      await _store.save(credentials);
+      state = AuthState.signedIn(credentials);
       return true;
     } on FormatException catch (e) {
-      state = state.copyWith(
-        isBusy: false,
-        error: e.message,
-      );
-      return false;
+      state = AuthState.signedOut(error: e.message);
     } on XtreamApiException catch (e) {
-      state = state.copyWith(isBusy: false, error: e.message);
-      return false;
+      state = AuthState.signedOut(error: e.message);
     } catch (e) {
-      state = state.copyWith(
-        isBusy: false,
-        error: 'Giriş başarısız: $e',
-      );
-      return false;
+      state = AuthState.signedOut(error: 'Giriş başarısız: $e');
     }
+    return false;
   }
 
   Future<void> logout() async {
     await _store.clear();
     await _settings.writeDemoSession(false);
-    state = const AuthState(status: AuthStatus.unauthenticated);
+    state = const AuthState.signedOut();
   }
 }
 
-final authProvider =
-    StateNotifierProvider<AuthNotifier, AuthState>((ref) {
-  return AuthNotifier(
-    ref.watch(credentialStoreProvider),
-    ref.watch(xtreamClientProvider),
-    ref.watch(prefsStorageProvider),
-  );
-});
+final authProvider = NotifierProvider<AuthNotifier, AuthState>(
+  AuthNotifier.new,
+);

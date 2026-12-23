@@ -1,5 +1,6 @@
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show CupertinoPageTransitionsBuilder;
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -221,6 +222,26 @@ abstract final class AppTheme {
             size: 22,
           );
         }),
+      ),
+      navigationRailTheme: NavigationRailThemeData(
+        backgroundColor: colors.bgElevated,
+        indicatorColor: colors.accentMuted,
+        minWidth: 76,
+        selectedIconTheme: IconThemeData(color: colors.accent, size: 22),
+        unselectedIconTheme: IconThemeData(
+          color: colors.textTertiary,
+          size: 22,
+        ),
+        selectedLabelTextStyle: textTheme.labelSmall!.copyWith(
+          color: colors.accent,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
+        unselectedLabelTextStyle: textTheme.labelSmall!.copyWith(
+          color: colors.textTertiary,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+        ),
       ),
       listTileTheme: ListTileThemeData(
         iconColor: colors.textSecondary,

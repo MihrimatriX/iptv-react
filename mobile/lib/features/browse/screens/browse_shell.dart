@@ -1,20 +1,33 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../core/router/app_router.dart';
+import '../../../core/media_source.dart';
+import '../../../core/search.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/theme_controller.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../core/widgets/error_state.dart';
 import '../../../core/widgets/skeleton.dart';
 import '../../../core/xtream/xtream_models.dart';
-import '../../auth/providers/auth_provider.dart';
+import '../../library/providers/library_provider.dart';
+import '../../library/screens/library_tab.dart';
+import '../../library/widgets/poster.dart';
+import '../../player/play_queue.dart';
 import '../../settings/screens/settings_screen.dart';
 import '../providers/catalog_provider.dart';
+import '../widgets/browse_header.dart';
 import '../widgets/channel_tile.dart';
 
-typedef OpenPlayer = void Function(ChannelStream, List<ChannelStream>);
+typedef OpenChannel = void Function(ChannelStream, List<ChannelStream>);
+
+const _destinations = [
+  (Icons.live_tv_outlined, Icons.live_tv_rounded, 'Canlı TV'),
+  (Icons.movie_outlined, Icons.movie_rounded, 'Filmler'),
+  (Icons.video_library_outlined, Icons.video_library_rounded, 'Diziler'),
+  (Icons.favorite_border_rounded, Icons.favorite_rounded, 'Favoriler'),
+  (Icons.settings_outlined, Icons.settings_rounded, 'Ayarlar'),
+];
 
 class BrowseShell extends ConsumerStatefulWidget {
   const BrowseShell({super.key});
@@ -26,204 +39,167 @@ class BrowseShell extends ConsumerStatefulWidget {
 class _BrowseShellState extends ConsumerState<BrowseShell> {
   int _tab = 0;
 
-  void _openPlayer(ChannelStream stream, List<ChannelStream> playlist) {
-    context.push(
-      '/player',
-      extra: PlayerRouteArgs(stream: stream, playlist: playlist),
-    );
+  /// Tabs are built on first visit: films and series are big downloads that
+  /// someone who only watches live TV should never wait for.
+  final _visited = {0};
+
+  void _openChannel(ChannelStream channel, List<ChannelStream> playlist) {
+    final source = ref.read(mediaSourceProvider);
+    if (source == null) return;
+    context.push('/player', extra: PlayQueue.live(source, playlist, channel));
   }
+
+  void _select(int tab) => setState(() {
+    _visited.add(tab);
+    _tab = tab;
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    // A bottom bar would leave a phone on its side no room for the list.
+    final size = MediaQuery.sizeOf(context);
+    final useRail = size.width >= 700 || size.width > size.height;
+    final tabs = [
+      _LiveTab(onOpen: _openChannel),
+      const LibraryTab(kind: MediaKind.movie),
+      const LibraryTab(kind: MediaKind.series),
+      _FavoritesTab(onOpen: _openChannel),
+      const SettingsScreen(),
+    ];
 
-    return Scaffold(
-      backgroundColor: colors.background,
-      body: IndexedStack(
-        index: _tab,
-        children: [
-          _BrowseTab(onOpenPlayer: _openPlayer),
-          _FavoritesTab(onOpenPlayer: _openPlayer),
-          const SettingsScreen(embedded: true),
-        ],
-      ),
-      bottomNavigationBar: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: colors.border)),
-        ),
-        child: NavigationBar(
-          selectedIndex: _tab,
-          onDestinationSelected: (i) => setState(() => _tab = i),
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.live_tv_outlined),
-              selectedIcon: Icon(Icons.live_tv_rounded),
-              label: 'Kanallar',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.favorite_border_rounded),
-              selectedIcon: Icon(Icons.favorite_rounded),
-              label: 'Favoriler',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings_rounded),
-              label: 'Ayarlar',
+    return PopScope(
+      // Back returns to live TV before it leaves the app.
+      canPop: _tab == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _tab = 0);
+      },
+      child: Scaffold(
+        backgroundColor: colors.background,
+        body: Row(
+          children: [
+            if (useRail)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(right: BorderSide(color: colors.border)),
+                ),
+                child: NavigationRail(
+                  scrollable: true,
+                  labelType: NavigationRailLabelType.all,
+                  selectedIndex: _tab,
+                  onDestinationSelected: _select,
+                  destinations: [
+                    for (final (icon, selectedIcon, label) in _destinations)
+                      NavigationRailDestination(
+                        icon: Icon(icon),
+                        selectedIcon: Icon(selectedIcon),
+                        label: Text(label),
+                      ),
+                  ],
+                ),
+              ),
+            // Keyed so that rotating the phone keeps the tabs' state.
+            Expanded(
+              key: const ValueKey('tabs'),
+              child: MediaQuery.removePadding(
+                context: context,
+                removeLeft: useRail,
+                child: IndexedStack(
+                  index: _tab,
+                  children: [
+                    for (final (i, tab) in tabs.indexed)
+                      _visited.contains(i) ? tab : const SizedBox.shrink(),
+                  ],
+                ),
+              ),
             ),
           ],
         ),
+        bottomNavigationBar: useRail
+            ? null
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(top: BorderSide(color: colors.border)),
+                ),
+                child: NavigationBar(
+                  selectedIndex: _tab,
+                  onDestinationSelected: _select,
+                  destinations: [
+                    for (final (icon, selectedIcon, label) in _destinations)
+                      NavigationDestination(
+                        icon: Icon(icon),
+                        selectedIcon: Icon(selectedIcon),
+                        label: label,
+                      ),
+                  ],
+                ),
+              ),
       ),
     );
   }
 }
 
-class _BrowseTab extends ConsumerStatefulWidget {
-  const _BrowseTab({required this.onOpenPlayer});
+class _LiveTab extends ConsumerStatefulWidget {
+  const _LiveTab({required this.onOpen});
 
-  final OpenPlayer onOpenPlayer;
+  final OpenChannel onOpen;
 
   @override
-  ConsumerState<_BrowseTab> createState() => _BrowseTabState();
+  ConsumerState<_LiveTab> createState() => _LiveTabState();
 }
 
-class _BrowseTabState extends ConsumerState<_BrowseTab> {
-  final _searchCtrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
-
-  void _setQuery(String value) =>
-      ref.read(searchQueryProvider.notifier).state = value;
+class _LiveTabState extends ConsumerState<_LiveTab> {
+  String _query = '';
 
   Future<void> _refresh() => ref.read(catalogProvider.notifier).refresh();
+
+  void _select(String? id) =>
+      ref.read(lastCategoryIdProvider.notifier).setCategoryId(id);
 
   @override
   Widget build(BuildContext context) {
     final catalog = ref.watch(catalogProvider);
-    final query = ref.watch(searchQueryProvider).trim();
-    final isDemo = ref.watch(authProvider.select((s) => s.isDemo));
-    final savedCategoryId = ref.watch(lastCategoryIdProvider);
-    final colors = AppColors.of(context);
-    final textTheme = Theme.of(context).textTheme;
+    final categories = catalog.categories;
+    final savedId = ref.watch(lastCategoryIdProvider);
 
     // A saved category that no longer exists falls back to "Tümü".
     ChannelCategory? selected;
-    for (final cat in catalog.categories) {
-      if (cat.id == savedCategoryId) selected = cat;
+    for (final category in categories) {
+      if (category.id == savedId) selected = category;
     }
-    void selectCategory(String? id) =>
-        ref.read(lastCategoryIdProvider.notifier).setCategoryId(id);
-
-    final channelCount = catalog.categories.fold<int>(
-      0,
-      (sum, c) => sum + c.streams.length,
-    );
+    final total = categories.fold<int>(0, (sum, c) => sum + c.streams.length);
 
     return SafeArea(
       bottom: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 16, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Canlı TV', style: textTheme.displayMedium),
-                      if (catalog.categories.isNotEmpty)
-                        Text(
-                          '${catalog.categories.length} kategori · $channelCount kanal',
-                          style: textTheme.bodySmall,
-                        ),
-                    ],
-                  ),
-                ),
-                if (isDemo) const _Pill(label: 'DEMO'),
-              ],
-            ),
+          BrowseHeader(
+            title: 'Canlı TV',
+            summary: categories.isEmpty
+                ? null
+                : '${categories.length} kategori · $total kanal',
+            searchHint: 'Kanal ara',
+            query: _query,
+            onQuery: (value) => setState(() => _query = value),
+            categories: [for (final c in categories) (id: c.id, name: c.name)],
+            selectedCategoryId: selected?.id,
+            onSelectCategory: _select,
+            isRefreshing: catalog.isRefreshing,
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-            child: SearchBar(
-              controller: _searchCtrl,
-              hintText: 'Kanal ara',
-              onChanged: _setQuery,
-              leading: const Icon(Icons.search_rounded),
-              trailing: [
-                if (query.isNotEmpty)
-                  IconButton(
-                    tooltip: 'Temizle',
-                    onPressed: () {
-                      _searchCtrl.clear();
-                      _setQuery('');
-                    },
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-              ],
-              elevation: const WidgetStatePropertyAll(0),
-              backgroundColor: WidgetStatePropertyAll(colors.surface),
-              side: WidgetStatePropertyAll(BorderSide(color: colors.border)),
-              padding: const WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 14),
-              ),
-            ),
-          ),
-          if (query.isEmpty && catalog.categories.isNotEmpty)
-            SizedBox(
-              height: 40,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                scrollDirection: Axis.horizontal,
-                itemCount: catalog.categories.length + 1,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (context, index) {
-                  if (index == 0) {
-                    return ChoiceChip(
-                      label: const Text('Tümü'),
-                      selected: selected == null,
-                      onSelected: (_) => selectCategory(null),
-                    );
-                  }
-                  final cat = catalog.categories[index - 1];
-                  return ChoiceChip(
-                    label: Text(cat.name),
-                    selected: selected?.id == cat.id,
-                    onSelected: (_) => selectCategory(cat.id),
-                  );
-                },
-              ),
-            ),
-          SizedBox(
-            height: 2,
-            child: catalog.isRefreshing
-                ? const LinearProgressIndicator(minHeight: 2)
-                : null,
-          ),
-          Expanded(child: _buildBody(catalog, query, selected, selectCategory)),
+          Expanded(child: _buildBody(catalog, selected)),
         ],
       ),
     );
   }
 
-  Widget _buildBody(
-    CatalogState catalog,
-    String query,
-    ChannelCategory? selected,
-    ValueChanged<String?> selectCategory,
-  ) {
-    if (catalog.isLoading && catalog.categories.isEmpty) {
-      return const CatalogSkeleton();
-    }
-    if (catalog.error != null && catalog.categories.isEmpty) {
-      return ErrorState(message: catalog.error!, onRetry: _refresh);
-    }
-    if (catalog.categories.isEmpty) {
+  Widget _buildBody(CatalogState catalog, ChannelCategory? selected) {
+    final categories = catalog.categories;
+    if (categories.isEmpty) {
+      if (catalog.isLoading) return const CatalogSkeleton();
+      if (catalog.error != null) {
+        return ErrorState(message: catalog.error!, onRetry: _refresh);
+      }
       return EmptyState(
         icon: Icons.tv_off_rounded,
         title: 'Kanal bulunamadı',
@@ -233,49 +209,45 @@ class _BrowseTabState extends ConsumerState<_BrowseTab> {
       );
     }
 
-    if (query.isNotEmpty) {
-      final results = ref.watch(filteredStreamsProvider);
-      if (results.isEmpty) {
-        return const EmptyState(
-          icon: Icons.search_off_rounded,
-          title: 'Sonuç yok',
-          message: 'Aramanla eşleşen kanal bulunamadı.',
-        );
-      }
-      return _ChannelList(streams: results, onOpenPlayer: widget.onOpenPlayer);
+    if (_query.trim().isNotEmpty) {
+      final results = searchByName(
+        ref.watch(allChannelsProvider),
+        _query,
+        (channel) => channel.name,
+      );
+      return results.isEmpty
+          ? const EmptyState(
+              icon: Icons.search_off_rounded,
+              title: 'Sonuç yok',
+              message: 'Aramanla eşleşen kanal bulunamadı.',
+            )
+          : _ChannelList(channels: results, onOpen: widget.onOpen);
     }
 
     final recents = ref.watch(recentStreamsProvider);
-    final rails = selected == null
+    final list = selected == null
         ? ListView.builder(
             key: const ValueKey('rails'),
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.only(top: 8, bottom: 24),
-            itemCount: catalog.categories.length + (recents.isEmpty ? 0 : 1),
+            itemCount: categories.length + (recents.isEmpty ? 0 : 1),
             itemBuilder: (context, i) {
               if (recents.isNotEmpty) {
-                if (i == 0) {
-                  return _Rail(
-                    title: 'Son izlenenler',
-                    streams: recents,
-                    onOpenPlayer: widget.onOpenPlayer,
-                  );
-                }
+                if (i == 0) return _channelRail('Son izlenenler', recents);
                 i--;
               }
-              final cat = catalog.categories[i];
-              return _Rail(
-                title: cat.name,
-                streams: cat.streams,
-                onOpenPlayer: widget.onOpenPlayer,
-                onSeeAll: () => selectCategory(cat.id),
+              final category = categories[i];
+              return _channelRail(
+                category.name,
+                category.streams,
+                onSeeAll: () => _select(category.id),
               );
             },
           )
         : _ChannelList(
             key: ValueKey(selected.id),
-            streams: selected.streams,
-            onOpenPlayer: widget.onOpenPlayer,
+            channels: selected.streams,
+            onOpen: widget.onOpen,
           );
 
     return RefreshIndicator(
@@ -283,138 +255,74 @@ class _BrowseTabState extends ConsumerState<_BrowseTab> {
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 220),
         switchInCurve: Curves.easeOut,
-        child: rails,
+        child: list,
       ),
     );
   }
+
+  Widget _channelRail(
+    String title,
+    List<ChannelStream> channels, {
+    VoidCallback? onSeeAll,
+  }) => Rail(
+    title: title,
+    height:
+        ChannelCard.width +
+        8 +
+        MediaQuery.textScalerOf(context).scale(13) * 1.25 * 2 +
+        4,
+    itemCount: channels.length,
+    onSeeAll: onSeeAll,
+    itemBuilder: (context, i) => ChannelCard(
+      stream: channels[i],
+      onTap: () => widget.onOpen(channels[i], channels),
+    ),
+  );
 }
 
 class _ChannelList extends StatelessWidget {
-  const _ChannelList({
-    super.key,
-    required this.streams,
-    required this.onOpenPlayer,
-  });
+  const _ChannelList({super.key, required this.channels, required this.onOpen});
 
-  final List<ChannelStream> streams;
-  final OpenPlayer onOpenPlayer;
+  final List<ChannelStream> channels;
+  final OpenChannel onOpen;
 
   @override
   Widget build(BuildContext context) {
     return ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      itemCount: streams.length,
+      itemCount: channels.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, i) => ChannelTile(
-        stream: streams[i],
-        onTap: () => onOpenPlayer(streams[i], streams),
-      ),
-    );
-  }
-}
-
-class _Rail extends StatelessWidget {
-  const _Rail({
-    required this.title,
-    required this.streams,
-    required this.onOpenPlayer,
-    this.onSeeAll,
-  });
-
-  final String title;
-  final List<ChannelStream> streams;
-  final OpenPlayer onOpenPlayer;
-  final VoidCallback? onSeeAll;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 8, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (onSeeAll == null)
-                  const SizedBox(height: 48)
-                else
-                  TextButton(
-                    onPressed: onSeeAll,
-                    child: Text(
-                      'Tümü (${streams.length})',
-                      style: TextStyle(color: colors.accent, fontSize: 13),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          SizedBox(
-            height: ChannelCard.width + 44,
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              scrollDirection: Axis.horizontal,
-              itemCount: streams.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 12),
-              itemBuilder: (context, i) => ChannelCard(
-                stream: streams[i],
-                onTap: () => onOpenPlayer(streams[i], streams),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Pill extends StatelessWidget {
-  const _Pill({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: colors.accentMuted,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: colors.accent,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.8,
-        ),
+        stream: channels[i],
+        onTap: () => onOpen(channels[i], channels),
       ),
     );
   }
 }
 
 class _FavoritesTab extends ConsumerWidget {
-  const _FavoritesTab({required this.onOpenPlayer});
+  const _FavoritesTab({required this.onOpen});
 
-  final OpenPlayer onOpenPlayer;
+  final OpenChannel onOpen;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final favorites = ref.watch(favoriteStreamsProvider);
+    final channels = ref.watch(favoriteStreamsProvider);
+    final movies = ref.watch(favoriteItemsProvider(MediaKind.movie));
+    final series = ref.watch(favoriteItemsProvider(MediaKind.series));
+    final posterHeight = PosterCard.heightFor(context);
+
+    Widget posters(String title, List<MediaItem> items) => Rail(
+      title: title,
+      height: posterHeight,
+      itemCount: items.length,
+      itemBuilder: (context, i) => PosterCard(
+        item: items[i],
+        onTap: () => context.push('/details', extra: items[i]),
+      ),
+    );
+
     return SafeArea(
       bottom: false,
       child: Column(
@@ -428,14 +336,43 @@ class _FavoritesTab extends ConsumerWidget {
             ),
           ),
           Expanded(
-            child: favorites.isEmpty
+            child: channels.isEmpty && movies.isEmpty && series.isEmpty
                 ? const EmptyState(
                     icon: Icons.favorite_border_rounded,
                     title: 'Henüz favori yok',
-                    message:
-                        'Kanal satırındaki kalbe dokun ya da karta uzun bas.',
+                    message: 'Kanal satırındaki, film ya da dizi sayfasındaki kalbe dokun.',
                   )
-                : _ChannelList(streams: favorites, onOpenPlayer: onOpenPlayer),
+                : CustomScrollView(
+                    slivers: [
+                      if (movies.isNotEmpty)
+                        SliverToBoxAdapter(child: posters('Filmler', movies)),
+                      if (series.isNotEmpty)
+                        SliverToBoxAdapter(child: posters('Diziler', series)),
+                      if (channels.isNotEmpty) ...[
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                          sliver: SliverToBoxAdapter(
+                            child: Text(
+                              'Kanallar',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                        ),
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                          sliver: SliverList.separated(
+                            itemCount: channels.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 8),
+                            itemBuilder: (context, i) => ChannelTile(
+                              stream: channels[i],
+                              onTap: () => onOpen(channels[i], channels),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
           ),
         ],
       ),
