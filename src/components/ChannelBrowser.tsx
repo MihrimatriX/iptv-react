@@ -132,6 +132,8 @@ export function ChannelBrowser() {
   );
 
   useEffect(() => {
+    // Fetch on mount and when the account changes; cached lists resolve at once.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadCategories();
   }, [loadCategories]);
 

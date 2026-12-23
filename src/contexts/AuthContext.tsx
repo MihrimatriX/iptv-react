@@ -49,6 +49,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (stored) {
         const parsed: IPTVCredentials = JSON.parse(stored);
         const normalized = normalize(parsed);
+        // localStorage only exists after hydration, so this can't be initial state.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         setCredentials(normalized);
         if (normalized.apiBase !== parsed.apiBase) {
           localStorage.setItem(IPTV_STORAGE_KEY, JSON.stringify(normalized));

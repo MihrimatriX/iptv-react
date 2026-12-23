@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { ArrowLeft, Github, Play, Tv } from "lucide-react";
+import { ArrowLeft, CodeXml, Play, Tv } from "lucide-react";
 
 export const metadata: Metadata = {
   title: "Nasıl çalışır? | React IPTV Client",
@@ -78,7 +78,7 @@ export default function DocsPage() {
             href={REPO_URL}
             className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-5 py-3 text-sm font-medium text-slate-200 transition hover:bg-white/10"
           >
-            <Github className="h-4 w-4" />
+            <CodeXml className="h-4 w-4" />
             Kaynak kod
           </a>
         </div>
